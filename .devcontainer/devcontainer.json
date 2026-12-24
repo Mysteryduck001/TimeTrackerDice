@@ -1,0 +1,40 @@
+{
+  "name": "tracker-dice (nRF Connect SDK v3.4.3)",
+  // Keep the tag in step with the sdk-nrf revision in west.yml.
+  "image": "ghcr.io/nrfconnect/sdk-nrf-toolchain:v3.4.3",
+
+  // The SDK lives in a Docker volume (fast, and outside your PC's folders).
+  // Only this repository is shared with Windows, as <workspace>/app.
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/ncs/app,type=bind",
+  "workspaceFolder": "/workspaces/ncs/app",
+  "mounts": [
+    "source=tracker-dice-ncs-v3.4.3,target=/workspaces/ncs,type=volume"
+  ],
+  "containerEnv": {
+    "ZEPHYR_BASE": "/workspaces/ncs/zephyr"
+  },
+
+  // Fetches the SDK into the volume. Must run in bash: the image puts west and
+  // the compiler on PATH only for non-interactive bash (BASH_ENV), so the first
+  // step also loads them in terminals. The bind-mounted repo has another owner
+  // than the container user, hence safe.directory. The touch skips the image's
+  // J-Link license prompt (not needed for UF2 flashing; J-Link is not installed).
+  "postCreateCommand": [
+    "bash",
+    "-c",
+    "set -e; echo '. /opt/non-interactive-setup.sh' >> /etc/bash.bashrc; touch /jlink/license_processed;  git config --global --replace-all safe.directory '*'; cd /workspaces/ncs; [ -f .west/config ] || west init -l app; west update --narrow -o=--depth=1; west zephyr-export; west config build.board xiao_ble/nrf52840/sense"
+  ],
+
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-vscode.cpptools",
+        "nordic-semiconductor.nrf-devicetree",
+        "nordic-semiconductor.nrf-kconfig"
+      ],
+      "settings": {
+        "C_Cpp.default.compileCommands": "/workspaces/ncs/app/build/firmware/compile_commands.json"
+      }
+    }
+  }
+}

@@ -1,0 +1,9 @@
+# Keep the revision in step with the image tag in .devcontainer/devcontainer.json.
+manifest:
+  projects:
+    - name: nrf
+      url: https://github.com/nrfconnect/sdk-nrf
+      revision: v3.4.3
+      import: true
+  self:
+    path: app

@@ -1,0 +1,95 @@
+# Tracker Dice: project plan
+
+A hand-held D12 that starts a time-tracking entry when you turn it. The original idea is in [trackerDice.md](trackerDice.md).
+
+## How it works
+
+```
+ D12 die                         Android phone                 Toggl Track
+ IMU -> nRF52840  --- BLE --->   own app: face -> project  --- API --->
+ LiPo, USB-C charging            local log, weekly report
+```
+
+- The **top face** selects the task: 1 face is "off", 11 faces are tasks.
+- The die only reports face numbers. Projects are assigned in the app, so you never reflash to change tasks.
+- The app's own database is the source of truth and Toggl is a sync target. If Toggl does not work out, you still have a local tracker, without a monthly fee.
+
+| Choice | Decision |
+|---|---|
+| Board | Seeed XIAO nRF52840 Sense (`xiao_ble/nrf52840/sense`) |
+| Firmware | nRF Connect SDK v3.4.3 (Zephyr), in a dev container |
+| Flashing | UF2 over USB-C, no debug probe needed |
+| Phone | Android, native app in Kotlin |
+
+## Parts
+
+| Item | Status | Notes |
+|---|---|---|
+| XIAO nRF52840 Sense | Have | Includes IMU, BLE, charger and USB-C |
+| LiPo 3.7 V 350 mAh | Have | Check it has a protection board. **Measure it** before designing the shell |
+| USB-C data cable | Have | Charge-only cables cannot flash |
+| Thin wire (26-30 AWG), solder, heat shrink or Kapton tape | Need | Battery connects to BAT+ / BAT- under the XIAO. Check polarity |
+| Double-sided foam tape | Need | Holds the board and battery so nothing rattles |
+| PLA or PETG filament | Need | |
+| Closure for the shell | Need | Snap fit, or small screws with heat-set inserts |
+| Face labels | Need | Stickers or multi-colour print |
+| Current meter (for example Nordic PPK2) | Optional | To verify sleep current in phase 6 |
+| SWD debug probe | Optional | Only if `printk` debugging is not enough |
+
+Charging: the XIAO charges at 50 mA by default (about 8 hours for 350 mAh) or 100 mA when P0.13 is driven low (about 4 hours).
+
+## Design
+
+### Face detection
+- At rest the accelerometer measures gravity. Compare that vector with 12 stored face directions.
+- Neighbouring faces of a D12 are 63° apart, so accept a match within about 20° and ignore anything else.
+- Report a face only after it has been still for a few seconds (configurable), so rolling or handling the die creates no entries.
+- Calibrate by placing each face up once. This cancels out a crooked board.
+
+### Firmware
+`sleep -> motion interrupt -> wait until still -> classify -> report if changed -> sleep`
+
+- The IMU (LSM6DS3TR-C) wakes the nRF52840 through INT1 (P0.11). Its power pin (P1.08) must stay on during sleep.
+- Zephyr's `lsm6dsl` driver does not set up this wake-up interrupt, so we write those IMU registers ourselves.
+- BLE: a custom service sends `{sequence, face, age in seconds}` and the standard Battery Service reports charge.
+- The die queues events until the app acknowledges them. If the phone is out of range, entries can still be backdated correctly.
+
+### Power
+- Target: under 30 µA average. This is a goal to measure, not a guarantee. It would give several months per charge.
+- Use System ON sleep (timers keep running for event ages), put the QSPI flash in deep power-down, and keep LEDs and USB logging off in release builds.
+- **Keep P0.14 low.** Seeed warns that driving it high while charging can damage the battery-sense pin (P0.31).
+
+### Android app
+- Pair with the die (CompanionDeviceManager) and stay connected in the background (foreground service).
+- Map faces to projects, keep a local log, show a weekly report and export CSV.
+- Sync to Toggl with your API token, and queue and retry when offline.
+- Toggl's free plan allows [30 requests per hour](https://support.toggl.com/en-us/article/api-webhook-limits-85auc8/). That is enough if the app caches the project list and the die debounces.
+- It gets its own dev container. The APK is installed by copying it to the phone or with wireless debugging.
+
+### Shell
+- Start with about 50-55 mm between opposite faces, then adjust to the measured battery.
+- Keep the USB-C port reachable through one face, and keep the battery and metal away from the board's antenna.
+
+## Phases
+
+| # | Phase | Done when |
+|---|---|---|
+| 0 | Dev container and blinky | It builds, and the LED blinks on your board |
+| 1 | IMU bring-up | Acceleration values appear over USB serial |
+| 2 | Face detection and calibration (with a rough printed shell) | All 12 faces are recognised reliably |
+| 3 | BLE service | Face changes show up in the free nRF Connect for Mobile app |
+| 4 | Toggl test (can be done at any time) | A script starts and stops an entry, and we know what happens to an already running one |
+| 5 | Android app | Turning the die switches the Toggl timer with the screen off |
+| 6 | Low power | Measured sleep current meets the target and the die still wakes reliably |
+| 7 | Final shell and assembly | Battery soldered, die closed, charges over USB-C |
+
+Phases 1 to 3 run from USB power, so the battery can wait.
+
+## Risks
+- Android may stop background apps to save battery. Test this early in phase 5 on your own phone.
+- A work-managed phone may block installing your own app.
+- Sleep current on small boards is often higher than expected at first.
+
+## Open questions
+- Should the die blink to confirm a registered change?
+- Do you want an on/off switch? A switch in the battery wire also blocks charging while off.
