@@ -22,6 +22,34 @@ Docker Desktop (WSL 2), VS Code with the **Dev Containers** extension, and Git. 
 
 The red LED then blinks. To see the messages, open the board's COM port at 115200 baud in a serial terminal on Windows.
 
+Once this firmware is on the board, you can also press `u` in the serial terminal instead of double-tapping reset. Close the terminal and run the flash script.
+
+## Serial commands
+| Key | Action |
+|---|---|
+| `c` | Calibrate: put faces 1 to 12 up in turn and press Enter for each (`q` cancels) |
+| `p` | Print the acceleration and the current face |
+| `u` | Restart into the bootloader, ready for flashing |
+
+The calibration is kept when you reflash. Redo it if the board has moved inside the shell. A face is reported after the die has rested on it for 2 seconds.
+
+## Test shell
+Print the four files in [hardware/stl](hardware/stl) (PLA or PETG, no supports): `lower`, `upper`, `tray` and `stand`. The model is [hardware/test_shell.scad](hardware/test_shell.scad) (OpenSCAD).
+
+1. Flash and check the board **before** closing the shell.
+2. Fix the board on the tray with thin foam tape, USB socket at the open side of the rim. The battery is not needed yet; later it goes under the tray.
+3. Put the tray in `lower` with the USB socket behind the hole in face 11.
+4. Close `upper` on it with the numbers on opposite faces adding up to 13 (1 opposite 12). Its pins hold the tray down. Tape the seam if it is loose.
+
+The stand holds the die with any face up while the cable hangs out of the side or bottom.
+
+## Tests
+The face detection logic is tested on the PC. In the container (the image lacks `make`):
+```bash
+apt-get update && apt-get install -y make
+west build -p always --no-sysbuild -b native_sim/native/64 firmware/tests/face -d /tmp/face_test -t run
+```
+
 ## Move to another PC
 Put this folder in a Git repository (or copy it, without `build`), install the requirements and reopen in the container.
 
