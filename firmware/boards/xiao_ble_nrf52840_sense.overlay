@@ -1,0 +1,9 @@
+/*
+ * Set up the IMU from main() instead of at boot: Zephyr skips the startup delay
+ * of a boot-on regulator, so the driver would run before the IMU has started
+ * (IMU error -19).
+ */
+&lsm6ds3tr_c {
+	zephyr,deferred-init;
+};
+
