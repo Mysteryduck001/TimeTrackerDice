@@ -54,6 +54,32 @@ Unacknowledged events are sent again each time you enable notifications. The die
 
 If the service is missing after flashing, turn the phone's Bluetooth off and on.
 
+## Android app (local event log)
+Open the **Android app** dev container, then build the debug APK:
+```bash
+cd android
+./gradlew assembleDebug
+```
+Copy `app/build/outputs/apk/debug/app-debug.apk` to an Android 12 or later phone and install it. Turn on the die and phone Bluetooth, disconnect any other Bluetooth terminal, and tap **Find a die**. Allow the nearby devices permissions and select the die.
+
+The app receives face changes and stores them in a local database on the phone, including their original event time. It acknowledges an event to the die only after it has been saved; reconnecting lets the die resend events that were not acknowledged. The recent event list survives app restarts.
+
+The home screen shows the last known face on a 3D die, which turns when a new face is received. You can also set a face without the physical die: drag the on-screen die and let go. After it has rested for 3 seconds, the face is recorded like a die event, timed from when you let go; turning again restarts the wait, and turning back to the current face records nothing. Leaving the app during the wait records it immediately. A newer change from the physical die takes precedence. The screen also shows the die's reported battery level beside a battery icon; it shows `--%` until a level is available.
+
+The phone screen stays on while the app is visible; it can still be locked manually and resumes normal sleep behavior when you leave the app.
+
+The home screen lists the current names of all 12 faces. Tap **History** at the bottom to show recent face changes over the list, and tap the down arrow or swipe down to close it. Use the settings menu to open **Rename die faces**. Drag the die to turn it, then tap its front face to name it; clearing a name restores the face number. History keeps the name in effect when each event occurred, including events received later. Existing unnamed entries keep their face numbers.
+
+Open the calendar icon for a daily report, with calendar and list views. Durations are rounded to the nearest minute and displayed as decimal hours. Actions with a rounded daily total under five minutes are hidden from the action totals, but remain in the overall total and detailed history. Face 12 means off and appears in home history, but is omitted from report totals; its events determine when work stops. The most recent known face continues until another event is received or the current time.
+
+Tap a calendar block to edit its face, start, or end, including portions on other dates. Moving a boundary adjusts neighboring activity and replaces any overlapping actions, including manual entries. Edits also change history and cannot be undone. An ongoing block continues unless its end is changed; then it stops until the next die event. The die display still reflects its actual last known face.
+
+Use **+** to add a past interval for a face or a custom action; it overrides recorded activity for that interval without deleting the original events. If manual entries overlap, the most recently added takes precedence. Delete manual or recorded actions from the list view. Deleting a recorded action extends the preceding recorded action and removes a redundant return to that face; it can affect other dates. Removed die events remain stored internally to prevent a resent event from reappearing.
+
+After the first successful connection, the app remembers the die and reconnects when opened. If it is not advertising yet, the app waits and keeps scanning until it appears. **Disconnect** disables automatic reconnection until you connect again from settings. The app still needs to remain visible; it does not pair or authenticate the die, map faces to tasks, sync to Toggl, or track time in the background. Anyone nearby can connect to the current firmware.
+
+For Android database tests, build `assembleDebugAndroidTest`, then install the app and test APKs with `adb install -r` and run `adb shell am instrument -w dev.trackerdice.test/androidx.test.runner.AndroidJUnitRunner`. Do not run `connectedDebugAndroidTest` on a phone containing app data: the Gradle task can uninstall the app and erase its local data.
+
 ## Battery
 The XIAO charges the battery whenever USB is plugged in (about 8 hours from empty).
 
@@ -73,6 +99,15 @@ Print the four files in [hardware/stl](hardware/stl) (PLA or PETG, no supports):
 4. Close `upper` on it with the numbers on opposite faces adding up to 13 (1 opposite 12). Its pins hold the tray down. Tape the seam if it is loose.
 
 The stand holds the die with any face up while the cable hangs out of the side or bottom.
+
+## Toggl test
+In the container terminal:
+```bash
+python3 scripts/toggl_test.py
+```
+It asks for your API token (bottom of your Toggl profile page) and does not store it. Do not put the token in a file in this folder.
+
+It starts and stops a few test entries to see how Toggl treats a running entry and times in the past, then deletes them (`--keep` leaves them). It does nothing while an entry of yours is running. `status`, `start "text"` and `stop` work as separate commands. The free plan allows 30 requests per hour; a run uses about half.
 
 ## Tests
 The face detection and event queue are tested on the PC. In the container (the image lacks `make`):

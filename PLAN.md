@@ -10,7 +10,7 @@ A hand-held D12 that starts a time-tracking entry when you turn it. The original
  LiPo, USB-C charging            local log, weekly report
 ```
 
-- The **top face** selects the task: 1 face is "off", 11 faces are tasks.
+- The **top face** selects the task: face 12 is "off" (for convenient charging), and faces 1 to 11 are tasks.
 - The die only reports face numbers. Projects are assigned in the app, so you never reflash to change tasks.
 - The app's own database is the source of truth and Toggl is a sync target. If Toggl does not work out, you still have a local tracker, without a monthly fee.
 
@@ -66,6 +66,18 @@ Charging: the XIAO charges at 50 mA by default (about 8 hours for 350 mAh) or 10
 - Map faces to projects, keep a local log, show a weekly report and export CSV.
 - Sync to Toggl with your API token, and queue and retry when offline.
 - Toggl's free plan allows [30 requests per hour](https://support.toggl.com/en-us/article/api-webhook-limits-85auc8/). That is enough if the app caches the project list and the die debounces.
+
+### Toggl sync
+Tested with [toggl_test.py](scripts/toggl_test.py) on 25 December 2026:
+- Starting an entry while one is running stops the old one **at the moment of the request**, not at the new start time, so they overlap.
+- A running entry can be stopped at a time in the past.
+- A finished entry in the past can be added without disturbing the running one.
+
+So for a face change at time T, the app:
+1. Stops its own running entry at T, if Toggl still shows it as running. An entry you already stopped by hand keeps your stop time.
+2. Starts the new entry with start time T ("off" skips this).
+
+After being offline, it stops the running entry at the first missed change, adds the in-between tasks as finished entries and starts only the last one. A live switch costs two workspace requests (plus one to check what is running), so the free plan allows about 15 switches per hour.
 - It gets its own dev container. The APK is installed by copying it to the phone or with wireless debugging.
 
 ### Shell

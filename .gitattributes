@@ -1,0 +1,5 @@
+# Scripts run in Linux containers, also when checked out on Windows.
+*.sh      text eol=lf
+gradlew   text eol=lf
+*.bat     text eol=crlf
+*.jar     binary

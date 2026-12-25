@@ -1,0 +1,18 @@
+{
+  "name": "tracker-dice (Android app)",
+  "build": { "dockerfile": "Dockerfile" },
+
+  // .android holds the key that signs the app. Android only installs an update
+  // signed with the same key, so it must survive container rebuilds.
+  "mounts": [
+    "source=tracker-dice-gradle,target=/home/vscode/.gradle,type=volume",
+    "source=tracker-dice-android,target=/home/vscode/.android,type=volume"
+  ],
+  "postCreateCommand": "git config --global --add safe.directory \"$PWD\"",
+
+  "customizations": {
+    "vscode": {
+      "extensions": ["vscjava.vscode-gradle", "fwcd.kotlin"]
+    }
+  }
+}
