@@ -1,6 +1,7 @@
 #include <math.h>
 #include <zephyr/ztest.h>
 
+#include "events.h"
 #include "face.h"
 
 #define PI 3.14159265f
@@ -72,3 +73,36 @@ ZTEST(face, test_still_needs_rest)
 }
 
 ZTEST_SUITE(face, NULL, make_die, NULL, NULL, NULL);
+
+ZTEST(events, test_events_stay_until_acknowledged)
+{
+	static struct event_queue q = { .last_sequence = 10 };
+
+	events_add(&q, 3, 1000);
+	events_add(&q, 5, 2000);
+
+	/* Sent but not acknowledged: still there for the next subscriber. */
+	zassert_equal(events_next(&q, 0)->sequence, 11);
+	zassert_equal(events_next(&q, 11)->face, 5);
+	zassert_is_null(events_next(&q, 12));
+
+	events_ack(&q, 11);
+	zassert_equal(events_next(&q, 0)->sequence, 12);
+	events_ack(&q, 12);
+	zassert_is_null(events_next(&q, 0));
+}
+
+ZTEST(events, test_full_queue_drops_the_oldest)
+{
+	static struct event_queue q;
+
+	for (int i = 0; i < EVENTS_MAX + 2; i++) {
+		events_add(&q, 1, i);
+	}
+
+	zassert_equal(q.count, EVENTS_MAX);
+	zassert_equal(events_next(&q, 0)->sequence, 3);
+	zassert_equal(events_next(&q, EVENTS_MAX + 1)->sequence, EVENTS_MAX + 2);
+}
+
+ZTEST_SUITE(events, NULL, NULL, NULL, NULL, NULL);

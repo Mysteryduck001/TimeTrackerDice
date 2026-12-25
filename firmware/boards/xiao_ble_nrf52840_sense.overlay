@@ -1,3 +1,6 @@
+#include <zephyr/dt-bindings/adc/adc.h>
+#include <zephyr/dt-bindings/adc/nrf-saadc.h>
+
 /*
  * Set up the IMU from main() instead of at boot: Zephyr skips the startup delay
  * of a boot-on regulator, so the driver would run before the IMU has started
@@ -6,4 +9,41 @@
 &lsm6ds3tr_c {
 	zephyr,deferred-init;
 };
+
+/* Battery voltage, through the 1M / 510k divider on the XIAO. */
+/ {
+	vbatt: vbatt {
+		compatible = "voltage-divider";
+		io-channels = <&adc 7>;
+		output-ohms = <510000>;
+		full-ohms = <1510000>;
+	};
+};
+
+&adc {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	channel@7 {
+		reg = <7>;
+		zephyr,gain = "ADC_GAIN_1_6";
+		zephyr,reference = "ADC_REF_INTERNAL";
+		zephyr,acquisition-time = <ADC_ACQ_TIME(ADC_ACQ_TIME_MICROSECONDS, 40)>;
+		zephyr,input-positive = <NRF_SAADC_AIN7>;
+		zephyr,resolution = <12>;
+	};
+};
+
+/*
+ * P0.14 low connects the divider. Keep it low: Seeed warns that driving it high
+ * while charging can damage the sense pin (P0.31).
+ */
+&gpio0 {
+	battery-divider-enable {
+		gpio-hog;
+		gpios = <14 GPIO_ACTIVE_HIGH>;
+		output-low;
+	};
+};
+
 

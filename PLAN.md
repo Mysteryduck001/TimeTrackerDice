@@ -51,8 +51,10 @@ Charging: the XIAO charges at 50 mA by default (about 8 hours for 350 mAh) or 10
 
 - The IMU (LSM6DS3TR-C) wakes the nRF52840 through INT1 (P0.11). Its power pin (P1.08) must stay on during sleep.
 - Zephyr's `lsm6dsl` driver does not set up this wake-up interrupt, so we write those IMU registers ourselves.
-- BLE: a custom service sends `{sequence, face, age in seconds}` and the standard Battery Service reports charge.
+- BLE: a custom service sends `{sequence, face, age in seconds}` and the standard Battery Service reports charge. The format is in [dice_service.h](firmware/src/dice_service.h).
 - The die queues events until the app acknowledges them. If the phone is out of range, entries can still be backdated correctly.
+- A short green flash confirms a registered face change.
+- Pairing is added together with the app (phase 5). Until then anyone nearby can connect.
 
 ### Power
 - Target: under 30 µA average. This is a goal to measure, not a guarantee. It would give several months per charge.
@@ -91,5 +93,4 @@ Phases 1 to 3 run from USB power, so the battery can wait.
 - Sleep current on small boards is often higher than expected at first.
 
 ## Open questions
-- Should the die blink to confirm a registered change?
 - Do you want an on/off switch? A switch in the battery wire also blocks charging while off.
