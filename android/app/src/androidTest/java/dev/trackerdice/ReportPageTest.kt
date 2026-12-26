@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.Rect
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
@@ -198,6 +199,90 @@ class ReportPageTest {
             store.close()
             context.deleteDatabase(databaseName)
         }
+    }
+
+    @Test
+    fun pinchingTheCalendarZoomsAroundTheFingersWithoutOpeningAnEntry() {
+        val context = instrumentation.targetContext
+        val databaseName = "report-zoom-ui-test.db"
+        context.deleteDatabase(databaseName)
+        val store = DiceEventStore(context, databaseName)
+        val start = LocalDate.now().minusDays(1).atTime(8, 0)
+            .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val hour = 3_600_000L
+        store.save(DiceEvent(1, 1, start))
+        store.save(DiceEvent(2, OFF_FACE, start + hour))
+        val connection = DiceConnection(context, store)
+        val activity = instrumentation.startActivitySync(
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as MainActivity
+        try {
+            instrumentation.runOnMainSync {
+                activity.setContent { MaterialTheme { ReportPage(connection, onBack = {}) } }
+            }
+            click("Previous day")
+            val formatter = android.text.format.DateFormat.getTimeFormat(context)
+            val block = "Face 1: " + context.getString(
+                R.string.report_time_range, formatter.format(java.util.Date(start)),
+                formatter.format(java.util.Date(start + hour)), "1.00h",
+            )
+            fun blockBounds() = Rect().also {
+                instrumentation.waitForIdleSync()
+                Thread.sleep(300)
+                waitFor(block).apply { refresh() }.getBoundsInScreen(it)
+            }
+
+            val initial = blockBounds()
+            pinch(initial.exactCenterX(), initial.exactCenterY(), 200f, 400f)
+            val zoomedIn = blockBounds()
+            assertEquals(initial.height() * 2f, zoomedIn.height().toFloat(), initial.height() * 0.1f)
+            assertEquals(initial.exactCenterY(), zoomedIn.exactCenterY(), initial.height() * 0.1f)
+
+            pinch(zoomedIn.exactCenterX(), zoomedIn.exactCenterY(), 400f, 200f)
+            assertEquals(initial.height().toFloat(), blockBounds().height().toFloat(), initial.height() * 0.1f)
+            assertNull(findNode(instrumentation.uiAutomation.rootInActiveWindow) {
+                it.text?.toString() == "Edit action"
+            })
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+            instrumentation.waitForIdleSync()
+            store.close()
+            context.deleteDatabase(databaseName)
+        }
+    }
+
+    private fun pinch(x: Float, y: Float, startSpan: Float, endSpan: Float) {
+        val downTime = SystemClock.uptimeMillis()
+        val properties = Array(2) { index ->
+            MotionEvent.PointerProperties().apply {
+                id = index
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            }
+        }
+        fun send(action: Int, pointerCount: Int, span: Float) {
+            val coordinates = Array(pointerCount) { index ->
+                MotionEvent.PointerCoords().also {
+                    it.x = x
+                    it.y = y + if (index == 0) -span / 2 else span / 2
+                    it.pressure = 1f
+                    it.size = 1f
+                }
+            }
+            val event = MotionEvent.obtain(
+                downTime, SystemClock.uptimeMillis(), action, pointerCount,
+                properties.copyOf(pointerCount).requireNoNulls(), coordinates,
+                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
+            )
+            instrumentation.sendPointerSync(event)
+            event.recycle()
+        }
+        val secondPointer = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
+        send(MotionEvent.ACTION_DOWN, 1, startSpan)
+        send(MotionEvent.ACTION_POINTER_DOWN or secondPointer, 2, startSpan)
+        for (step in 1..10) send(MotionEvent.ACTION_MOVE, 2, startSpan + (endSpan - startSpan) * step / 10)
+        send(MotionEvent.ACTION_POINTER_UP or secondPointer, 2, endSpan)
+        send(MotionEvent.ACTION_UP, 1, endSpan)
+        instrumentation.waitForIdleSync()
     }
 
     private fun waitFor(label: String): AccessibilityNodeInfo = waitForNode {

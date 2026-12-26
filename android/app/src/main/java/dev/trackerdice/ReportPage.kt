@@ -5,6 +5,9 @@ import android.content.Context
 import android.database.sqlite.SQLiteException
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,18 +32,25 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -59,7 +69,6 @@ import java.util.Date
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import kotlin.math.ceil
 
 @Composable
 internal fun ReportPage(connection: DiceConnection, onBack: () -> Unit) {
@@ -76,6 +85,7 @@ internal fun ReportPage(connection: DiceConnection, onBack: () -> Unit) {
     var editingSegment by remember { mutableStateOf<ReportSegment?>(null) }
     var actionError by remember { mutableStateOf<String?>(null) }
     var retry by remember { mutableLongStateOf(0L) }
+    val hourHeight = rememberSaveable { mutableFloatStateOf(DEFAULT_HOUR_HEIGHT) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var segments by remember(day) { mutableStateOf<List<ReportSegment>?>(null) }
     var loadError by remember(day) { mutableStateOf(false) }
@@ -170,7 +180,7 @@ internal fun ReportPage(connection: DiceConnection, onBack: () -> Unit) {
                     })
                 } else {
                     key(day) {
-                        ReportCalendar(currentSegments, dayStart, dayEnd, now, zone, onEdit = { editingSegment = it })
+                        ReportCalendar(currentSegments, dayStart, dayEnd, now, zone, hourHeight, onEdit = { editingSegment = it })
                     }
                 }
             }
@@ -315,6 +325,37 @@ private fun ReportList(segments: List<ReportSegment>, zone: ZoneId, onDelete: (R
     }
 }
 
+private const val DEFAULT_HOUR_HEIGHT = 120f
+private const val MIN_HOUR_HEIGHT = 24f
+private const val MAX_HOUR_HEIGHT = 960f
+
+// The finest step that still leaves room between the time labels.
+internal fun reportGridStepMinutes(hourHeight: Float): Int =
+    intArrayOf(5, 10, 15, 30, 60, 120).firstOrNull { it * hourHeight / 60 >= 64 } ?: 180
+
+private data class PinchScroll(val hourHeight: Float, val position: Float)
+
+private suspend fun PointerInputScope.detectPinch(onPinch: (previousY: Float, y: Float, zoom: Float) -> Unit) {
+    awaitEachGesture {
+        var pinching = false
+        do {
+            // The initial pass runs before scrolling and tapping, so a pinch can claim the gesture.
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            if (event.changes.count { it.pressed } >= 2) pinching = true
+            if (pinching) {
+                if (event.changes.count { it.pressed && it.previousPressed } >= 2) {
+                    onPinch(
+                        event.calculateCentroid(useCurrent = false).y,
+                        event.calculateCentroid(useCurrent = true).y,
+                        event.calculateZoom(),
+                    )
+                }
+                event.changes.forEach { it.consume() }
+            }
+        } while (event.changes.any { it.pressed })
+    }
+}
+
 @Composable
 private fun ReportCalendar(
     segments: List<ReportSegment>,
@@ -322,30 +363,62 @@ private fun ReportCalendar(
     dayEnd: Long,
     now: Long,
     zone: ZoneId,
+    hourHeightState: MutableFloatState,
     onEdit: (ReportSegment) -> Unit,
 ) {
     val context = LocalContext.current
-    val hourHeight = 120.dp
+    val zoomedHourHeight = hourHeightState.floatValue
+    val hourHeight = zoomedHourHeight.dp
     val hourMillis = 3_600_000L
     val hours = (dayEnd - dayStart).toDouble() / hourMillis
     val initialTime = segments.firstOrNull()?.startMillis ?: if (now in dayStart until dayEnd) now else dayStart + 8 * hourMillis
-    val initialOffset = ((initialTime - dayStart).toDouble() / hourMillis - 1.0).coerceAtLeast(0.0)
-    val initialPixels = with(LocalDensity.current) { (hourHeight * initialOffset.toFloat()).roundToPx() }
+    val initialHours = (initialTime - dayStart).toDouble() / hourMillis
+    val initialPixels = with(LocalDensity.current) {
+        (hourHeight * initialHours.toFloat() - DEFAULT_HOUR_HEIGHT.dp).coerceAtLeast(0.dp).roundToPx()
+    }
     val scroll = rememberScrollState(initial = initialPixels)
+    var pinchScroll by remember { mutableStateOf<PinchScroll?>(null) }
+    val stepMillis = reportGridStepMinutes(zoomedHourHeight) * 60_000L
+    val gridLines = remember(context, dayStart, dayEnd, zone, stepMillis) {
+        ((dayStart until dayEnd step stepMillis) + dayEnd).map { it to formatReportTime(context, it, zone) }
+    }
     val colors = listOf(
         Color(0xFF245B80), Color(0xFF5C4E8C), Color(0xFF006B5F),
         Color(0xFF85532F), Color(0xFF8A3C59), Color(0xFF376334),
     )
-    Column(modifier = Modifier.fillMaxSize().verticalScroll(scroll)) {
-        if (segments.isEmpty()) {
-            Text(stringResource(R.string.report_no_actions), modifier = Modifier.padding(bottom = 8.dp))
-        }
+    if (segments.isEmpty()) {
+        Text(stringResource(R.string.report_no_actions), modifier = Modifier.padding(bottom = 8.dp))
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                detectPinch { previousY, y, zoom ->
+                    val oldHeight = hourHeightState.floatValue
+                    val newHeight = (oldHeight * zoom).coerceIn(MIN_HOUR_HEIGHT, MAX_HOUR_HEIGHT)
+                    val position = pinchScroll?.position ?: scroll.value.toFloat()
+                    // Keep the time between the fingers underneath them.
+                    val newPosition = (position + previousY) * (newHeight / oldHeight) - y
+                    hourHeightState.floatValue = newHeight
+                    pinchScroll = PinchScroll(newHeight, newPosition.coerceAtLeast(0f))
+                }
+            }
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                // Scroll only once the new height is measured; before that the scroll range is too small.
+                pinchScroll?.takeIf { it.hourHeight == zoomedHourHeight }?.let {
+                    Snapshot.withoutReadObservation { scroll.dispatchRawDelta(it.position - scroll.value) }
+                    pinchScroll = null
+                }
+                layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+            }
+            .verticalScroll(scroll),
+    ) {
         Box(modifier = Modifier.fillMaxWidth().height(hourHeight * hours.toFloat() + 24.dp)) {
-            for (hour in 0..ceil(hours).toInt()) {
-                val millis = minOf(dayStart + hour * hourMillis, dayEnd)
+            gridLines.forEach { (millis, label) ->
                 val y = hourHeight * ((millis - dayStart).toDouble() / hourMillis).toFloat()
                 Text(
-                    formatReportTime(context, millis, zone),
+                    label,
                     modifier = Modifier.offset(y = y).width(78.dp),
                     style = MaterialTheme.typography.labelSmall,
                 )
