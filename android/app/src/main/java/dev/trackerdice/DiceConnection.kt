@@ -45,7 +45,12 @@ class DiceConnection(
         const val PREFERENCE_AUTO_CONNECT = "auto-connect"
         const val PREFERENCE_BATTERY_LEVEL = "battery-level"
         const val RECONNECT_DELAY_MS = 5_000L
+        const val CONNECT_TIMEOUT_MS = 20_000L
+        const val PAIRING_POLL_MS = 500L
         const val TURN_SETTLE_MILLIS = 3_000L
+        const val TERMINAL_MAX_CHARS = 20_000
+        // What fits in one Bluetooth message without negotiating a larger one.
+        const val COMMAND_MAX_CHARS = 20
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -57,16 +62,36 @@ class DiceConnection(
     private val batteryServiceUuid = UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb")
     private val batteryLevelUuid = UUID.fromString("00002a19-0000-1000-8000-00805f9b34fb")
     private val cccUuid = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+    // Nordic UART Service: RX and TX are named from the die's point of view.
+    private val terminalServiceUuid = UUID.fromString("6e400001-b5a3-f393-e0a9-e50e24dcca9e")
+    private val terminalRxUuid = UUID.fromString("6e400002-b5a3-f393-e0a9-e50e24dcca9e")
+    private val terminalTxUuid = UUID.fromString("6e400003-b5a3-f393-e0a9-e50e24dcca9e")
     private val pendingAcks = ArrayDeque<Long>()
+    private val pendingCommands = ArrayDeque<String>()
     private var scanCallback: ScanCallback? = null
     private var gatt: BluetoothGatt? = null
     private var notificationsReady = false
-    private var ackInFlight = false
+    private var writeInFlight = false
+    private var terminalSubscribePending = false
+    private var forgetSent = false
     private var autoReconnect = false
     private var scanTimeout: Runnable? = null
     private var reconnectRetry: Runnable? = null
+    private var connectTimeout: Runnable? = null
 
-    var status by mutableStateOf(context.getString(R.string.status_disconnected))
+    /** Set by the background service, to keep its notification up to date. */
+    var onChange: (() -> Unit)? = null
+    private var statusText by mutableStateOf(context.getString(R.string.status_disconnected))
+    var status: String
+        get() = statusText
+        private set(value) {
+            statusText = value
+            onChange?.invoke()
+        }
+    /** Whether to stay connected to the known die, also while the app is not visible. */
+    var keepConnected by mutableStateOf(
+        knownDeviceAddress() != null && preferences.getBoolean(PREFERENCE_AUTO_CONNECT, false),
+    )
         private set
     val devices = mutableStateListOf<FoundDie>()
     val recentEvents = mutableStateListOf<DiceEvent>()
@@ -88,6 +113,12 @@ class DiceConnection(
     )
         private set
     var canDisconnect by mutableStateOf(false)
+        private set
+    var canForget by mutableStateOf(knownDeviceAddress() != null)
+        private set
+    var terminalText by mutableStateOf("")
+        private set
+    var terminalReady by mutableStateOf(false)
         private set
 
     init {
@@ -190,6 +221,7 @@ class DiceConnection(
         recentEvents.clear()
         recentEvents.addAll(eventStore.recent())
         lastKnownFace = eventStore.latestRecordedFace()
+        onChange?.invoke()
     }
 
     fun permissionDenied() {
@@ -208,7 +240,36 @@ class DiceConnection(
             status = context.getString(R.string.status_permissions_required)
             return
         }
-        if (gatt == null && scanCallback == null) startScan(knownAddress)
+        if (gatt == null && scanCallback == null) reconnect(knownAddress)
+    }
+
+    /** Waits for the known die without scanning; Android connects when it appears, screen off too. */
+    @SuppressLint("MissingPermission")
+    private fun reconnect(address: String) {
+        cancelReconnectRetry()
+        val bluetooth = adapter
+        if (bluetooth == null || !bluetooth.isEnabled) {
+            // The service resumes when Bluetooth is turned on.
+            status = context.getString(R.string.status_waiting_for_die)
+            return
+        }
+        // The die uses a random address, which matters if the phone is no longer paired with it.
+        val device = if (Build.VERSION.SDK_INT >= 33) {
+            bluetooth.getRemoteLeDevice(address, BluetoothDevice.ADDRESS_TYPE_RANDOM)
+        } else {
+            bluetooth.getRemoteDevice(address)
+        }
+        connect(FoundDie(device, address), automatically = true)
+    }
+
+    fun bluetoothChanged(on: Boolean) {
+        if (on) {
+            resume()
+        } else if (keepConnected) {
+            // Android does not always report the lost link.
+            closeConnection()
+            status = context.getString(R.string.status_waiting_for_die)
+        }
     }
 
     fun scan() {
@@ -225,29 +286,19 @@ class DiceConnection(
     }
 
     @SuppressLint("MissingPermission")
-    private fun startScan(knownAddress: String? = null) {
-        val waitingForKnownDie = knownAddress != null
+    private fun startScan() {
         if (!hasPermissions()) {
-            if (waitingForKnownDie) {
-                status = context.getString(R.string.status_permissions_required)
-            } else {
-                permissionDenied()
-            }
+            permissionDenied()
             return
         }
         val bluetooth = adapter
         val scanner = bluetooth?.bluetoothLeScanner
         if (bluetooth == null || !bluetooth.isEnabled || scanner == null) {
-            if (waitingForKnownDie) {
-                status = context.getString(R.string.status_waiting_for_die)
-                scheduleReconnectRetry()
-            } else {
-                status = context.getString(
-                    if (bluetooth == null) R.string.status_bluetooth_unavailable
-                    else if (!bluetooth.isEnabled) R.string.status_bluetooth_off
-                    else R.string.status_scan_unavailable,
-                )
-            }
+            status = context.getString(
+                if (bluetooth == null) R.string.status_bluetooth_unavailable
+                else if (!bluetooth.isEnabled) R.string.status_bluetooth_off
+                else R.string.status_scan_unavailable,
+            )
             return
         }
         val callback = object : ScanCallback() {
@@ -255,13 +306,7 @@ class DiceConnection(
                 handler.post {
                     if (scanCallback !== this || !hasPermissions()) return@post
                     val device = result.device
-                    if (knownAddress != null) {
-                        if (device.address.equals(knownAddress, ignoreCase = true)) {
-                            stopScan()
-                            val name = result.scanRecord?.deviceName ?: context.getString(R.string.app_name)
-                            connect(FoundDie(device, "$name (${device.address})"), automatically = true)
-                        }
-                    } else if (devices.none { it.device.address == device.address }) {
+                    if (devices.none { it.device.address == device.address }) {
                         val name = result.scanRecord?.deviceName ?: context.getString(R.string.app_name)
                         devices.add(FoundDie(device, "$name (${device.address})"))
                         status = context.getString(R.string.status_select_die)
@@ -273,40 +318,27 @@ class DiceConnection(
                 handler.post {
                     if (scanCallback !== this) return@post
                     scanCallback = null
-                    if (waitingForKnownDie) {
-                        status = context.getString(R.string.status_waiting_for_die)
-                        scheduleReconnectRetry()
-                    } else {
-                        status = context.getString(R.string.status_scan_failed, errorCode)
-                    }
+                    status = context.getString(R.string.status_scan_failed, errorCode)
                 }
             }
         }
         scanCallback = callback
-        status = context.getString(
-            if (waitingForKnownDie) R.string.status_waiting_for_die else R.string.status_scanning,
-        )
-        val filterBuilder = ScanFilter.Builder().setServiceUuid(ParcelUuid(serviceUuid))
-        if (knownAddress != null) filterBuilder.setDeviceAddress(knownAddress)
+        status = context.getString(R.string.status_scanning)
+        val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(serviceUuid)).build()
         val settings = ScanSettings.Builder()
-            .setScanMode(
-                if (waitingForKnownDie) ScanSettings.SCAN_MODE_LOW_POWER
-                else ScanSettings.SCAN_MODE_LOW_LATENCY,
-            )
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build()
-        scanner.startScan(listOf(filterBuilder.build()), settings, callback)
-        if (!waitingForKnownDie) {
-            val timeout = Runnable {
-                if (scanCallback === callback) {
-                    stopScan()
-                    status = context.getString(
-                        if (devices.isEmpty()) R.string.status_no_die_found else R.string.status_select_die,
-                    )
-                }
+        scanner.startScan(listOf(filter), settings, callback)
+        val timeout = Runnable {
+            if (scanCallback === callback) {
+                stopScan()
+                status = context.getString(
+                    if (devices.isEmpty()) R.string.status_no_die_found else R.string.status_select_die,
+                )
             }
-            scanTimeout = timeout
-            handler.postDelayed(timeout, 15_000)
         }
+        scanTimeout = timeout
+        handler.postDelayed(timeout, 15_000)
     }
 
     @SuppressLint("MissingPermission")
@@ -320,13 +352,33 @@ class DiceConnection(
         stopScan()
         closeConnection()
         devices.clear()
-        status = context.getString(R.string.status_connecting)
+        status = context.getString(
+            if (automatically) R.string.status_waiting_for_die else R.string.status_connecting,
+        )
         val deviceAddress = found.device.address
         var verified = false
+        var waitedForPairing = false
         var eventCharacteristicForConnection: BluetoothGattCharacteristic? = null
         var batteryCharacteristicForConnection: BluetoothGattCharacteristic? = null
         var batteryReadPending = false
         var batteryReadComplete = false
+        // Gives up on a link that does not get as far as receiving events.
+        val timeout = object : Runnable {
+            @SuppressLint("MissingPermission")
+            override fun run() {
+                val pending = gatt ?: return
+                if (verified) return
+                // Pairing waits for the user; allow a full period again once it is done.
+                if (hasConnectPermission() &&
+                    (waitedForPairing || pending.device.bondState == BluetoothDevice.BOND_BONDING)
+                ) {
+                    waitedForPairing = false
+                    handler.postDelayed(this, CONNECT_TIMEOUT_MS)
+                } else {
+                    handleLinkFailure(context.getString(R.string.status_connection_timeout))
+                }
+            }
+        }
         val callback = object : BluetoothGattCallback() {
             override fun onConnectionStateChange(connection: BluetoothGatt, result: Int, newState: Int) {
                 handler.post {
@@ -346,6 +398,8 @@ class DiceConnection(
                             },
                         )
                     } else if (newState == BluetoothProfile.STATE_CONNECTED) {
+                        // Waiting for the die has no time limit; setting up the link does.
+                        if (automatically) handler.postDelayed(timeout, CONNECT_TIMEOUT_MS)
                         status = context.getString(R.string.status_checking_service)
                         if (!connection.discoverServices()) {
                             handleLinkFailure(context.getString(R.string.status_check_service_failed))
@@ -386,6 +440,9 @@ class DiceConnection(
                         handleLinkFailure(context.getString(R.string.status_notification_setup_failed))
                         return@post
                     }
+                    // Listen already: the die remembers a bonded phone's subscription and may send at once.
+                    connection.getService(terminalServiceUuid)?.getCharacteristic(terminalTxUuid)
+                        ?.let { connection.setCharacteristicNotification(it, true) }
                     val batteryCharacteristic = batteryCharacteristicForConnection
                     if (batteryCharacteristic != null &&
                         batteryCharacteristic.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0
@@ -448,9 +505,21 @@ class DiceConnection(
                             putString(PREFERENCE_KNOWN_ADDRESS, deviceAddress)
                             putBoolean(PREFERENCE_AUTO_CONNECT, true)
                         }
+                        canForget = true
+                        keepConnected = true
                         status = context.getString(R.string.status_receiving_events)
+                        terminalSubscribePending = true
+                        sendNextWrite(connection)
                     } else if (descriptor.characteristic.uuid == eventUuid) {
                         handleLinkFailure(context.getString(R.string.status_notification_setup_failed))
+                    } else if (descriptor.characteristic.uuid == terminalTxUuid) {
+                        writeInFlight = false
+                        if (result == BluetoothGatt.GATT_SUCCESS) {
+                            terminalReady = true
+                        } else {
+                            appendTerminal(context.getString(R.string.terminal_unavailable))
+                        }
+                        sendNextWrite(connection)
                     }
                 }
             }
@@ -479,13 +548,24 @@ class DiceConnection(
                 result: Int,
             ) {
                 handler.post {
-                    if (gatt !== connection || characteristic.uuid != ackUuid) return@post
-                    ackInFlight = false
-                    if (result != BluetoothGatt.GATT_SUCCESS) {
-                        status = context.getString(R.string.status_ack_failed, result)
-                    } else {
-                        if (pendingAcks.isNotEmpty()) pendingAcks.removeFirst()
-                        sendNextAck(connection)
+                    if (gatt !== connection) return@post
+                    if (characteristic.uuid == terminalRxUuid) {
+                        writeInFlight = false
+                        if (result != BluetoothGatt.GATT_SUCCESS) {
+                            forgetSent = false
+                            appendTerminal(context.getString(R.string.terminal_send_failed))
+                        }
+                        sendNextWrite(connection)
+                    } else if (characteristic.uuid == ackUuid) {
+                        writeInFlight = false
+                        if (result != BluetoothGatt.GATT_SUCCESS) {
+                            status = context.getString(R.string.status_ack_failed, result)
+                            // Without a waiting command this would only retry the failed one at once.
+                            if (pendingCommands.isNotEmpty()) sendNextWrite(connection)
+                        } else {
+                            if (pendingAcks.isNotEmpty()) pendingAcks.removeFirst()
+                            sendNextWrite(connection)
+                        }
                     }
                 }
             }
@@ -498,6 +578,12 @@ class DiceConnection(
                 if (characteristicUuid == batteryLevelUuid) {
                     handler.post {
                         if (gatt === connection) updateBatteryLevel(payload)
+                    }
+                    return
+                }
+                if (characteristicUuid == terminalTxUuid) {
+                    handler.post {
+                        if (gatt === connection) appendTerminal(payload.toString(Charsets.UTF_8))
                     }
                     return
                 }
@@ -519,7 +605,7 @@ class DiceConnection(
                         return@post
                     }
                     if (!pendingAcks.contains(event.sequence)) pendingAcks.addLast(event.sequence)
-                    sendNextAck(connection)
+                    sendNextWrite(connection)
                 }
             }
 
@@ -564,10 +650,22 @@ class DiceConnection(
                 }
             }
 
+            @SuppressLint("MissingPermission")
             private fun enableEventNotifications(
                 connection: BluetoothGatt,
                 eventCharacteristic: BluetoothGattCharacteristic,
             ) {
+                // The die only accepts this once paired. Written earlier, Android drops its
+                // own retry (seen on 14) and never calls back.
+                if (connection.device.bondState != BluetoothDevice.BOND_BONDED) {
+                    waitedForPairing = true
+                    handler.postDelayed({
+                        if (gatt === connection && hasConnectPermission()) {
+                            enableEventNotifications(connection, eventCharacteristic)
+                        }
+                    }, PAIRING_POLL_MS)
+                    return
+                }
                 val descriptor = eventCharacteristic.getDescriptor(cccUuid)
                 if (descriptor == null ||
                     !writeDescriptor(connection, descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
@@ -576,47 +674,80 @@ class DiceConnection(
                 }
             }
         }
+        connectTimeout = timeout
         gatt = found.device.connectGatt(
             context,
-            false,
+            automatically,
             callback,
             BluetoothDevice.TRANSPORT_LE,
             BluetoothDevice.PHY_LE_1M_MASK,
             handler,
         )
         canDisconnect = gatt != null
-        val pending = gatt
-        if (pending == null) {
+        if (gatt == null) {
             handleLinkFailure(context.getString(R.string.status_connection_start_failed))
-        } else {
-            handler.postDelayed({
-                if (gatt === pending && !verified) {
-                    handleLinkFailure(context.getString(R.string.status_connection_timeout))
-                }
-            }, 20_000)
+        } else if (!automatically) {
+            handler.postDelayed(timeout, CONNECT_TIMEOUT_MS)
         }
     }
 
-    fun disconnect() {
+    private fun disableAutoReconnect() {
         autoReconnect = false
+        keepConnected = false
         preferences.edit {
             putBoolean(PREFERENCE_AUTO_CONNECT, false)
         }
         cancelReconnectRetry()
+    }
+
+    fun disconnect() {
+        disableAutoReconnect()
         stopScan()
         closeConnection()
         devices.clear()
         status = context.getString(R.string.status_die_disconnected)
     }
 
+    /** Makes the die and this phone forget each other; only the phone's side when not connected. */
+    fun forgetDie() {
+        // The phone's side follows once the die has hung up.
+        if (terminalReady) sendCommand("f") else forgetOnPhone()
+    }
+
+    private fun forgetOnPhone() {
+        val address = knownDeviceAddress()
+        disconnect()
+        preferences.edit { remove(PREFERENCE_KNOWN_ADDRESS) }
+        canForget = false
+        status = context.getString(
+            if (address != null && removeBond(address)) R.string.status_die_forgotten
+            else R.string.status_unpair_in_settings,
+        )
+    }
+
+    /** Android has no public way to unpair before version 16, hence the reflection. */
+    @SuppressLint("MissingPermission")
+    private fun removeBond(address: String): Boolean {
+        if (!hasConnectPermission()) return false
+        val device = adapter?.getRemoteDevice(address) ?: return false
+        if (device.bondState == BluetoothDevice.BOND_NONE) return true
+        return try {
+            BluetoothDevice::class.java.getMethod("removeBond").invoke(device) == true
+        } catch (error: ReflectiveOperationException) {
+            false
+        }
+    }
+
+    /** The app left the screen. A die that connected before stays connected, kept by the service. */
     fun stop() {
         // Leaving the app must not lose a turn that is still waiting.
         recordPendingTurn()
+        stopScan()
+        devices.clear()
+        if (keepConnected) return
         autoReconnect = false
         cancelReconnectRetry()
-        stopScan()
         closeConnection()
-        devices.clear()
         status = context.getString(R.string.status_connection_closed)
     }
 
@@ -630,10 +761,17 @@ class DiceConnection(
     }
 
     private fun handleLinkFailure(message: String) {
+        // The die hanging up after "f" is expected: it has forgotten this phone.
+        if (forgetSent) {
+            forgetOnPhone()
+            return
+        }
+        val wasReceiving = notificationsReady
         closeConnection()
         if (autoReconnect && preferences.getBoolean(PREFERENCE_AUTO_CONNECT, false)) {
             status = context.getString(R.string.status_waiting_for_die)
-            scheduleReconnectRetry()
+            // Wait for a lost die at once, as timers stall while the phone sleeps.
+            if (wasReceiving) knownDeviceAddress()?.let(::reconnect) else scheduleReconnectRetry()
         } else {
             status = message
         }
@@ -648,7 +786,7 @@ class DiceConnection(
         val retry = Runnable {
             reconnectRetry = null
             if (autoReconnect) {
-                knownDeviceAddress()?.let(::startScan)
+                knownDeviceAddress()?.let(::reconnect)
             }
         }
         reconnectRetry = retry
@@ -664,23 +802,83 @@ class DiceConnection(
     private fun closeConnection() {
         val connection = gatt
         gatt = null
+        connectTimeout?.let(handler::removeCallbacks)
+        connectTimeout = null
         canDisconnect = false
         notificationsReady = false
-        ackInFlight = false
+        writeInFlight = false
         pendingAcks.clear()
+        pendingCommands.clear()
+        terminalSubscribePending = false
+        forgetSent = false
+        if (terminalReady) appendTerminal(context.getString(R.string.terminal_disconnected))
+        terminalReady = false
         if (connection != null && hasConnectPermission()) {
             connection.disconnect()
             connection.close()
         }
     }
 
-    @SuppressLint("MissingPermission")
-    private fun sendNextAck(connection: BluetoothGatt) {
-        if (!notificationsReady || ackInFlight || pendingAcks.isEmpty() || gatt !== connection) return
+    /** Sends a command to the die's terminal. An empty one acts as Enter. */
+    fun sendCommand(input: String) {
+        val connection = gatt ?: return
+        if (!terminalReady) return
+        pendingCommands.addLast(input.trim().take(COMMAND_MAX_CHARS).ifEmpty { "\n" })
+        sendNextWrite(connection)
+    }
+
+    private fun appendTerminal(text: String) {
+        terminalText = (terminalText + text).takeLast(TERMINAL_MAX_CHARS)
+    }
+
+    /** Android allows one GATT write at a time, so they all take turns here. */
+    private fun sendNextWrite(connection: BluetoothGatt) {
+        if (!notificationsReady || writeInFlight || gatt !== connection) return
+        if (!terminalSubscribePending && pendingCommands.isEmpty() && pendingAcks.isEmpty()) return
         if (!hasPermissions()) {
             permissionDenied()
             return
         }
+        when {
+            terminalSubscribePending -> subscribeTerminal(connection)
+            pendingCommands.isNotEmpty() -> writeCommand(connection)
+            else -> writeAck(connection)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun subscribeTerminal(connection: BluetoothGatt) {
+        terminalSubscribePending = false
+        val characteristic = connection.getService(terminalServiceUuid)?.getCharacteristic(terminalTxUuid)
+        val descriptor = characteristic?.getDescriptor(cccUuid)
+        if (descriptor != null &&
+            writeDescriptor(connection, descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+        ) {
+            writeInFlight = true
+        } else {
+            appendTerminal(context.getString(R.string.terminal_unavailable))
+            sendNextWrite(connection)
+        }
+    }
+
+    private fun writeCommand(connection: BluetoothGatt) {
+        val command = pendingCommands.removeFirst()
+        val characteristic = connection.getService(terminalServiceUuid)?.getCharacteristic(terminalRxUuid)
+        if (characteristic != null && writeCharacteristic(connection, characteristic, command.toByteArray())) {
+            writeInFlight = true
+            appendTerminal("> ${command.trim()}\n")
+            // Reconnecting would try to pair this phone again, right after the die forgot it.
+            if (command.startsWith("f", ignoreCase = true)) {
+                forgetSent = true
+                disableAutoReconnect()
+            }
+        } else {
+            appendTerminal(context.getString(R.string.terminal_send_failed))
+            sendNextWrite(connection)
+        }
+    }
+
+    private fun writeAck(connection: BluetoothGatt) {
         val characteristic = connection.getService(serviceUuid)?.getCharacteristic(ackUuid)
         if (characteristic == null) {
             status = context.getString(R.string.status_ack_failed, -1)
@@ -690,7 +888,20 @@ class DiceConnection(
             .order(ByteOrder.LITTLE_ENDIAN)
             .putInt(pendingAcks.first().toInt())
             .array()
-        val accepted = if (Build.VERSION.SDK_INT >= 33) {
+        if (writeCharacteristic(connection, characteristic, value)) {
+            writeInFlight = true
+        } else {
+            status = context.getString(R.string.status_ack_failed, -1)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun writeCharacteristic(
+        connection: BluetoothGatt,
+        characteristic: BluetoothGattCharacteristic,
+        value: ByteArray,
+    ): Boolean =
+        if (Build.VERSION.SDK_INT >= 33) {
             connection.writeCharacteristic(
                 characteristic,
                 value,
@@ -704,12 +915,6 @@ class DiceConnection(
             @Suppress("DEPRECATION")
             connection.writeCharacteristic(characteristic)
         }
-        if (accepted) {
-            ackInFlight = true
-        } else {
-            status = context.getString(R.string.status_ack_failed, -1)
-        }
-    }
 
     @SuppressLint("MissingPermission")
     private fun writeDescriptor(

@@ -45,8 +45,9 @@ The die bonds with **one phone**. After that, only that phone can connect, read 
 
 - **The first phone to pair owns the die**, so pair right after flashing. Connect with any app below and tap **Pair** when Android asks.
 - The bond survives restarts and reflashing.
-- **To change phones**, send `f` over USB or from the paired phone, and remove **Tracker Dice** in that phone's Bluetooth settings.
+- **To change phones**, tap **Forget die** in the Android app's connection settings while it is connected. Without the app, send `f` over USB or from the paired phone, and remove **Tracker Dice** in that phone's Bluetooth settings.
 - **If the phone no longer knows the die** (you removed it in the Android settings), send `f` over USB, then pair again.
+- **If the die no longer knows the phone** (you sent `f` over USB), tap **Forget die** in the app, then pair again.
 
 Others nearby can still see that the die is there, including its name.
 
@@ -75,11 +76,15 @@ Open the **Android app** dev container, then build the debug APK:
 cd android
 ./gradlew assembleDebug
 ```
-Copy `app/build/outputs/apk/debug/app-debug.apk` to an Android 12 or later phone and install it. Turn on the die and phone Bluetooth, disconnect any other Bluetooth terminal, and tap **Find a die**. Allow the nearby devices permissions and select the die.
+Copy `app/build/outputs/apk/debug/app-debug.apk` to an Android 12 or later phone and install it. Turn on the die and phone Bluetooth, disconnect any other Bluetooth terminal, and tap **Find a die**. Allow the nearby devices permissions, select the die and tap **Pair** when Android asks.
 
 The app receives face changes and stores them in a local database on the phone, including their original event time. It acknowledges an event to the die only after it has been saved; reconnecting lets the die resend events that were not acknowledged. The recent event list survives app restarts.
 
 The home screen shows the last known face on a 3D die, which turns when a new face is received. You can also set a face without the physical die: drag the on-screen die and let go. After it has rested for 3 seconds, the face is recorded like a die event, timed from when you let go; turning again restarts the wait, and turning back to the current face records nothing. Leaving the app during the wait records it immediately. A newer change from the physical die takes precedence. The screen also shows the die's reported battery level beside a battery icon; it shows `--%` until a level is available.
+
+**Terminal** in the settings menu shows what the die sends over its Bluetooth terminal and lets you send the [terminal commands](#terminal-commands), so you do not need a separate terminal app. It works over the app's own connection; output is collected while the die is connected, also with the screen closed, and is cleared when the app restarts. Messages that the die only prints over USB do not appear. Sending `f` does the same as **Forget die**.
+
+**Forget die** in the connection settings sends `f`, removes the phone's pairing and stops reconnecting; saved history is kept. When the die is not connected, only the phone forgets it. Android 15 and older have no public way to remove a pairing, so the app uses a hidden one; if that fails, it asks you to remove the die in the Bluetooth settings.
 
 The phone screen stays on while the app is visible; it can still be locked manually and resumes normal sleep behavior when you leave the app.
 
@@ -91,7 +96,9 @@ Tap a calendar block to edit its face, start, or end, including portions on othe
 
 Use **+** to add a past interval for a face or a custom action; it overrides recorded activity for that interval without deleting the original events. If manual entries overlap, the most recently added takes precedence. Delete manual or recorded actions from the list view. Deleting a recorded action extends the preceding recorded action and removes a redundant return to that face; it can affect other dates. Removed die events remain stored internally to prevent a resent event from reappearing.
 
-After the first successful connection, the app remembers the die and reconnects when opened. If it is not advertising yet, the app waits and keeps scanning until it appears. **Disconnect** disables automatic reconnection until you connect again from settings. The app still needs to remain visible; it leaves pairing to Android, and does not map faces to tasks, sync to Toggl, or track time in the background.
+After the first successful connection, the app remembers the die and stays connected to it, also when the app is closed or the phone is locked. A permanent notification shows the current face and the connection state. When the die is out of range, Android reconnects as soon as it is back, and the die then sends what it stored. Receiving resumes after the phone restarts or the app is updated. **Disconnect** or **Forget die** ends this until you connect again from settings.
+
+Some phones stop background apps to save battery; tap **Allow in background** in the connection settings to prevent that. After **Force stop** in the Android settings, open the app once. The app leaves pairing to Android, and does not map faces to tasks or sync to Toggl.
 
 For Android database tests, build `assembleDebugAndroidTest`, then install the app and test APKs with `adb install -r` and run `adb shell am instrument -w dev.trackerdice.test/androidx.test.runner.AndroidJUnitRunner`. Do not run `connectedDebugAndroidTest` on a phone containing app data: the Gradle task can uninstall the app and erase its local data.
 

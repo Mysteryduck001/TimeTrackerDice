@@ -1,8 +1,15 @@
 package dev.trackerdice
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -30,6 +37,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -41,6 +49,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -67,7 +76,7 @@ import androidx.compose.ui.unit.dp
 import java.text.DateFormat
 import java.util.Date
 
-private enum class Page { HOME, CONNECTION, RENAME_FACES, REPORT }
+private enum class Page { HOME, CONNECTION, RENAME_FACES, REPORT, TERMINAL }
 
 class MainActivity : ComponentActivity() {
     private lateinit var connection: DiceConnection
@@ -75,7 +84,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        connection = DiceConnection(this)
+        connection = (application as TrackerDiceApplication).connection
         enableEdgeToEdge()
         setContent {
             val colors = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
@@ -83,6 +92,7 @@ class MainActivity : ComponentActivity() {
             BackHandler(enabled = page != Page.HOME) {
                 page = Page.HOME
             }
+            BackgroundReceiving(connection)
 
             MaterialTheme(colorScheme = colors) {
                 Surface(modifier = Modifier.fillMaxSize()) {
@@ -99,11 +109,16 @@ class MainActivity : ComponentActivity() {
                             connection = connection,
                             onBack = { page = Page.HOME },
                         )
+                        Page.TERMINAL -> TerminalPage(
+                            connection = connection,
+                            onBack = { page = Page.HOME },
+                        )
                         Page.HOME -> FaceEventsPage(
                             connection = connection,
                             onOpenConnection = { page = Page.CONNECTION },
                             onRenameFaces = { page = Page.RENAME_FACES },
                             onOpenReport = { page = Page.REPORT },
+                            onOpenTerminal = { page = Page.TERMINAL },
                         )
                     }
                 }
@@ -114,11 +129,34 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         connection.resume()
+        // Also brings the service back if Android has stopped it.
+        if (connection.keepConnected) DiceService.start(this)
     }
 
     override fun onStop() {
         connection.stop()
         super.onStop()
+    }
+}
+
+/** Runs the service while there is a die to stay connected to. */
+@Composable
+private fun BackgroundReceiving(connection: DiceConnection) {
+    val context = LocalContext.current
+    val notificationRequest = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        // Shows the notification that was held back.
+        if (granted) DiceService.start(context)
+    }
+    LaunchedEffect(connection.keepConnected) {
+        if (!connection.keepConnected) return@LaunchedEffect
+        DiceService.start(context)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 }
 
@@ -129,6 +167,7 @@ internal fun FaceEventsPage(
     onOpenConnection: () -> Unit,
     onRenameFaces: () -> Unit,
     onOpenReport: () -> Unit,
+    onOpenTerminal: () -> Unit = {},
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     var historyOpen by rememberSaveable { mutableStateOf(false) }
@@ -205,6 +244,13 @@ internal fun FaceEventsPage(
                                 onClick = {
                                     menuExpanded = false
                                     onRenameFaces()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.terminal)) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenTerminal()
                                 },
                             )
                         }
@@ -408,6 +454,13 @@ private fun BatteryStatus(percent: Int?, modifier: Modifier = Modifier) {
     }
 }
 
+// Google Play limits this request, but this app is installed by hand.
+@SuppressLint("BatteryLife")
+private fun unrestrictedBatteryIntent(context: Context) = Intent(
+    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+    Uri.fromParts("package", context.packageName, null),
+)
+
 @Composable
 private fun ConnectionSettingsPage(connection: DiceConnection, onBack: () -> Unit) {
     val context = LocalContext.current
@@ -423,6 +476,15 @@ private fun ConnectionSettingsPage(connection: DiceConnection, onBack: () -> Uni
         } else {
             connection.permissionDenied()
         }
+    }
+
+    var confirmForget by rememberSaveable { mutableStateOf(false) }
+    val power = context.getSystemService(PowerManager::class.java)
+    var unrestricted by remember { mutableStateOf(power.isIgnoringBatteryOptimizations(context.packageName)) }
+    val batteryRequest = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        unrestricted = power.isIgnoringBatteryOptimizations(context.packageName)
     }
 
     Column(
@@ -469,5 +531,44 @@ private fun ConnectionSettingsPage(connection: DiceConnection, onBack: () -> Uni
                 Text(stringResource(R.string.disconnect))
             }
         }
+        if (connection.canForget) {
+            OutlinedButton(onClick = { confirmForget = true }) {
+                Text(stringResource(R.string.forget_die))
+            }
+        }
+        if (connection.keepConnected && !unrestricted) {
+            Text(stringResource(R.string.background_note))
+            OutlinedButton(onClick = { batteryRequest.launch(unrestrictedBatteryIntent(context)) }) {
+                Text(stringResource(R.string.allow_background))
+            }
+        }
+    }
+
+    if (confirmForget) {
+        AlertDialog(
+            onDismissRequest = { confirmForget = false },
+            title = { Text(stringResource(R.string.forget_die)) },
+            text = {
+                Text(
+                    stringResource(
+                        if (connection.terminalReady) R.string.forget_die_confirmation
+                        else R.string.forget_die_offline_confirmation,
+                    ),
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    confirmForget = false
+                    connection.forgetDie()
+                }) {
+                    Text(stringResource(R.string.forget))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmForget = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
     }
 }

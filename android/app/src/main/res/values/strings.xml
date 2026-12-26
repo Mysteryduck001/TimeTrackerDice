@@ -2,6 +2,12 @@
     <string name="app_name">Tracker Dice</string>
     <string name="find_die">Find a die</string>
     <string name="disconnect">Disconnect</string>
+    <string name="forget_die">Forget die</string>
+    <string name="forget">Forget</string>
+    <string name="forget_die_confirmation">The die and this phone will forget each other. Another phone can then pair with the die. Your saved history stays.</string>
+    <string name="forget_die_offline_confirmation">The die is not connected, so only this phone will forget it. The die stays paired to this phone: connect first, or send f over USB before pairing again.</string>
+    <string name="status_die_forgotten">Die forgotten. Tap Find a die to pair again.</string>
+    <string name="status_unpair_in_settings">The app forgot the die, but could not unpair it. Remove Tracker Dice in the phone\'s Bluetooth settings.</string>
     <string name="no_events">No recent face changes.</string>
     <string name="history">History</string>
     <string name="close_history">Close history</string>
@@ -25,6 +31,13 @@
     <string name="face_name_save_failed">Could not save the face name. Please try again.</string>
     <string name="connection_settings_note">Find and manage the Bluetooth connection to your die.</string>
     <string name="back">Back</string>
+    <string name="terminal">Terminal</string>
+    <string name="terminal_commands">p = status\nc = calibrate (n or an empty send = next face, q = cancel)\nu = firmware update (USB plugged in)\nf = unpair: the die and this phone forget each other</string>
+    <string name="terminal_command">Command</string>
+    <string name="send">Send</string>
+    <string name="terminal_unavailable">The die terminal is not available.\n</string>
+    <string name="terminal_send_failed">Sending failed. Try again.\n</string>
+    <string name="terminal_disconnected">-- disconnected --\n</string>
     <string name="event_row">%1$s · %2$s</string>
     <string name="report">Daily report</string>
     <string name="report_previous_day">Previous day</string>
@@ -94,8 +107,11 @@
     <string name="status_check_service_failed">Could not check the die service. Try again.</string>
     <string name="status_service_not_found">The die service could not be found (Bluetooth status %1$d).</string>
     <string name="status_connection_start_failed">Could not start the Bluetooth connection. Try again.</string>
-    <string name="status_connection_timeout">Connection timed out. Try again.</string>
-    <string name="status_connection_closed">No die connected. Connections end when the app is not visible.</string>
+    <string name="status_connection_timeout">Connection timed out. Try again. If the die is paired with another phone, forget it there first.</string>
+    <string name="status_connection_closed">No die connected.</string>
+    <string name="notification_channel">Die connection</string>
+    <string name="background_note">To keep receiving face changes while the app is closed, let it run without battery restrictions.</string>
+    <string name="allow_background">Allow in background</string>
     <string name="status_event_load_failed">Could not load saved events: %1$s</string>
     <string name="status_event_characteristics_missing">The die event or acknowledgement characteristic is missing.</string>
     <string name="status_notification_setup_failed">Could not subscribe to die events.</string>
