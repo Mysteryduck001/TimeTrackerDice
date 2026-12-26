@@ -27,6 +27,9 @@
 #define CAPTURE_SAMPLES (1000 / SAMPLE_MS)
 #define BATTERY_SAMPLES (60000 / SAMPLE_MS)
 #define CONFIRM_SAMPLES (300 / SAMPLE_MS)
+#define HEARTBEAT_SAMPLES (2000 / SAMPLE_MS)
+/* Time the app gets to pick up a face change before the red LED warns. */
+#define PICKUP_MS 5000
 #define FACES_KEY "dice/faces"
 /* Saved so that the app never sees a sequence number twice. */
 #define SEQUENCE_KEY "dice/sequence"
@@ -196,6 +199,20 @@ static void handle_key(char key, const int mg[3])
 	case 'p':
 		print_status(mg);
 		break;
+	case 'f': {
+		say("Forgetting the paired phone\n");
+		/* Gives a phone terminal time to receive that before it is disconnected. */
+		k_sleep(K_MSEC(200));
+
+		int err = ble_term_forget_phone();
+
+		if (err) {
+			say("Forgetting failed: %d\n", err);
+		} else {
+			say("Done, a phone can pair again\n");
+		}
+		break;
+	}
 	case 'u':
 		/* Without USB the bootloader would only sit there and drain the battery. */
 		if (!usb_is_plugged_in()) {
@@ -207,7 +224,7 @@ static void handle_key(char key, const int mg[3])
 		reboot_to_bootloader();
 		break;
 	default:
-		say("Keys: c = calibrate, n = next, p = status, u = bootloader\n");
+		say("Keys: c = calibrate, n = next, p = status, f = forget phone, u = bootloader\n");
 		break;
 	}
 }
@@ -252,8 +269,12 @@ int main(void)
 		/* Also gives the IMU time to take its first sample. */
 		k_sleep(K_MSEC(SAMPLE_MS));
 		ticks++;
-		/* A short flash every 2 seconds, to spare the battery. */
-		gpio_pin_set_dt(&led, ticks % 20 == 0);
+		/* Red heartbeat (two short beats) while the app has not picked up a change. */
+		const struct event *oldest = events_next(&events, 0);
+		bool waiting = oldest != NULL && k_uptime_get() - oldest->time_ms >= PICKUP_MS;
+		unsigned int beat = ticks % HEARTBEAT_SAMPLES;
+
+		gpio_pin_set_dt(&led, waiting && (beat == 0 || beat == 2));
 		/* Green confirms a newly registered face. */
 		gpio_pin_set_dt(&green, confirm_ticks > 0);
 		if (confirm_ticks > 0) {

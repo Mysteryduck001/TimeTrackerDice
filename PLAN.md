@@ -54,7 +54,8 @@ Charging: the XIAO charges at 50 mA by default (about 8 hours for 350 mAh) or 10
 - BLE: a custom service sends `{sequence, face, age in seconds}` and the standard Battery Service reports charge. The format is in [dice_service.h](firmware/src/dice_service.h).
 - The die queues events until the app acknowledges them. If the phone is out of range, entries can still be backdated correctly.
 - A short green flash confirms a registered face change.
-- Pairing is added together with the app (phase 5). Until then anyone nearby can connect.
+- A red heartbeat shows that a change is still waiting for the app. Otherwise the red LED is off.
+- The die bonds with one phone ("Just Works" pairing) and then only accepts that phone. The terminal command `f` forgets it.
 
 ### Power
 - Target: under 30 µA average. This is a goal to measure, not a guarantee. It would give several months per charge.

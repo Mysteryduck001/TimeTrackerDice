@@ -20,7 +20,11 @@ Docker Desktop (WSL 2), VS Code with the **Dev Containers** extension, and Git. 
    ```
    Or drag `build\firmware\zephyr\zephyr.uf2` onto the drive.
 
-The red LED then flashes briefly every 2 seconds. To see the messages, open the board's COM port at 115200 baud in a serial terminal on Windows.
+To see the messages, open the board's COM port at 115200 baud in a serial terminal on Windows.
+
+The LEDs stay off, except:
+- **Green flash:** a face change was registered.
+- **Red heartbeat** (two short beats every 2 seconds): a face change has been waiting for more than 5 seconds and the app has not picked it up. It stops once all changes are acknowledged.
 
 Once this firmware is on the board, you can also press `u` in the serial terminal instead of double-tapping reset. Close the terminal and run the flash script.
 
@@ -31,16 +35,27 @@ These work over USB and over Bluetooth. Over Bluetooth, send one command per mes
 |---|---|
 | `c` | Calibrate: put faces 1 to 12 up in turn and send `n` (or press Enter) for each. `q` cancels |
 | `p` | Print the acceleration and the current face |
+| `f` | Forget the paired phone, so that a phone can pair again |
 | `u` | Restart into the bootloader, ready for flashing (only with USB plugged in) |
 
 The calibration is kept when you reflash. Redo it if the board has moved inside the shell. A face is reported after the die has rested on it for 2 seconds.
 
+## Pairing
+The die bonds with **one phone**. After that, only that phone can connect, read the events or use the Bluetooth terminal.
+
+- **The first phone to pair owns the die**, so pair right after flashing. Connect with any app below and tap **Pair** when Android asks.
+- The bond survives restarts and reflashing.
+- **To change phones**, send `f` over USB or from the paired phone, and remove **Tracker Dice** in that phone's Bluetooth settings.
+- **If the phone no longer knows the die** (you removed it in the Android settings), send `f` over USB, then pair again.
+
+Others nearby can still see that the die is there, including its name.
+
 ## Bluetooth terminal
 1. On an Android phone, install **Serial Bluetooth Terminal** (by Kai Morich).
-2. In the app, open **Devices**, choose the **Bluetooth LE** tab, scan and select **Tracker Dice**. Do not pair it in the Android settings.
-3. Connect. The die prints its commands and status.
+2. In the app, open **Devices**, choose the **Bluetooth LE** tab, scan and select **Tracker Dice**.
+3. Connect, and tap **Pair** if asked. The die prints its commands and status.
 
-Only one terminal can be connected at a time. There is no pairing yet, so anyone nearby can connect.
+Only one Bluetooth app can be connected to the die at a time.
 
 ## App service
 The die also has a Bluetooth service for the Android app, described in [dice_service.h](firmware/src/dice_service.h), and the standard Battery Service. Test it with **nRF Connect for Mobile** (disconnect the terminal first):
@@ -76,7 +91,7 @@ Tap a calendar block to edit its face, start, or end, including portions on othe
 
 Use **+** to add a past interval for a face or a custom action; it overrides recorded activity for that interval without deleting the original events. If manual entries overlap, the most recently added takes precedence. Delete manual or recorded actions from the list view. Deleting a recorded action extends the preceding recorded action and removes a redundant return to that face; it can affect other dates. Removed die events remain stored internally to prevent a resent event from reappearing.
 
-After the first successful connection, the app remembers the die and reconnects when opened. If it is not advertising yet, the app waits and keeps scanning until it appears. **Disconnect** disables automatic reconnection until you connect again from settings. The app still needs to remain visible; it does not pair or authenticate the die, map faces to tasks, sync to Toggl, or track time in the background. Anyone nearby can connect to the current firmware.
+After the first successful connection, the app remembers the die and reconnects when opened. If it is not advertising yet, the app waits and keeps scanning until it appears. **Disconnect** disables automatic reconnection until you connect again from settings. The app still needs to remain visible; it leaves pairing to Android, and does not map faces to tasks, sync to Toggl, or track time in the background.
 
 For Android database tests, build `assembleDebugAndroidTest`, then install the app and test APKs with `adb install -r` and run `adb shell am instrument -w dev.trackerdice.test/androidx.test.runner.AndroidJUnitRunner`. Do not run `connectedDebugAndroidTest` on a phone containing app data: the Gradle task can uninstall the app and erase its local data.
 

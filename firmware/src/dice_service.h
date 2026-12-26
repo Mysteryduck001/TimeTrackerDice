@@ -6,6 +6,8 @@
  * and including that one.
  *
  * Subscribing to Event sends all events that are not acknowledged yet.
+ *
+ * Subscribing and acknowledging need an encrypted (bonded) connection.
  */
 #ifndef DICE_SERVICE_H_
 #define DICE_SERVICE_H_
