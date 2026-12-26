@@ -56,6 +56,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -276,13 +277,16 @@ private fun ReportList(segments: List<ReportSegment>, zone: ZoneId, onDelete: (R
             Text(stringResource(R.string.report_totals_heading), style = MaterialTheme.typography.titleMedium)
             val totals = reportActionTotals(segments)
             totals.forEach { (action, duration) ->
-                Text(
-                    stringResource(
-                        R.string.report_action_total,
-                        reportActionName(context, action),
-                        formatReportDuration(context, duration),
-                    ),
-                )
+                val name = reportActionName(context, action)
+                val hours = formatReportDuration(context, duration)
+                val description = stringResource(R.string.report_action_total, name, hours)
+                Row(
+                    modifier = Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = description },
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(name, modifier = Modifier.weight(1f))
+                    Text(hours)
+                }
             }
             if (totals.size < segments.map { it.action }.distinct().size) {
                 Text(stringResource(R.string.report_short_actions_note), style = MaterialTheme.typography.bodySmall)

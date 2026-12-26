@@ -167,7 +167,7 @@ class ReportPageTest {
             waitFor("Face 4 · 0.08h")
             waitFor("Face 3")
             assertNull(findNode(instrumentation.uiAutomation.rootInActiveWindow) {
-                it.text?.toString() == "Face 3 · 0.07h"
+                it.contentDescription?.toString() == "Face 3 · 0.07h"
             })
             click("Add missing entry")
             click("Save")
