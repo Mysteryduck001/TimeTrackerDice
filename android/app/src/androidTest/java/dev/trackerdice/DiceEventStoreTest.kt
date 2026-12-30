@@ -60,6 +60,18 @@ class DiceEventStoreTest {
     }
 
     @Test
+    fun keepsTheLastChosenColorOfEachFace() {
+        var database = DiceEventStore(context, databaseName).also { store = it }
+        database.setFaceColor(2, 0x11223344)
+        database.setFaceColor(2, -1)
+        database.setFaceColor(3, 0x55667788)
+        database.close()
+        database = DiceEventStore(context, databaseName).also { store = it }
+
+        assertEquals(mapOf(2 to -1, 3 to 0x55667788), database.faceColors())
+    }
+
+    @Test
     fun snapshotsNamesAtEventTimeIncludingLateAndRepeatedEvents() {
         val database = DiceEventStore(context, databaseName).also { store = it }
         database.setFaceName(3, "Work", 100)

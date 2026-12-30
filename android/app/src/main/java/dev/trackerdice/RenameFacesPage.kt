@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -35,6 +36,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -61,6 +64,7 @@ internal fun RenameFacesPage(connection: DiceConnection, onBack: () -> Unit) {
     var animationJob by remember { mutableStateOf<Job?>(null) }
     var editingFace by rememberSaveable { mutableStateOf<Int?>(null) }
     var draft by rememberSaveable { mutableStateOf("") }
+    var draftColor by rememberSaveable { mutableIntStateOf(0) }
     val face = Dodecahedron.frontFace(orientation)
 
     fun settleOnFace(number: Int) {
@@ -76,6 +80,7 @@ internal fun RenameFacesPage(connection: DiceConnection, onBack: () -> Unit) {
 
     fun editFace(number: Int) {
         draft = connection.faceNames[number].orEmpty()
+        draftColor = actionColor(connection.faceColors, ReportAction(number, null)).toArgb()
         editingFace = number
     }
 
@@ -112,6 +117,7 @@ internal fun RenameFacesPage(connection: DiceConnection, onBack: () -> Unit) {
             } else {
                 stringResource(R.string.face_with_name, face, faceName)
             },
+            color = actionTextColor(connection.faceColors, ReportAction(face, faceName)),
             style = MaterialTheme.typography.titleMedium,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -138,7 +144,10 @@ internal fun RenameFacesPage(connection: DiceConnection, onBack: () -> Unit) {
             onDismissRequest = { editingFace = null },
             title = { Text(stringResource(R.string.edit_face_description, number)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     OutlinedTextField(
                         value = draft,
                         onValueChange = { draft = it },
@@ -146,6 +155,11 @@ internal fun RenameFacesPage(connection: DiceConnection, onBack: () -> Unit) {
                         singleLine = true,
                     )
                     Text(stringResource(R.string.face_name_hint))
+                    // Off never appears in the report, so it has no color.
+                    if (number != OFF_FACE) {
+                        Text(stringResource(R.string.face_color), style = MaterialTheme.typography.titleSmall)
+                        ColorPicker(selected = Color(draftColor), onSelect = { draftColor = it.toArgb() })
+                    }
                     connection.faceNameError?.let {
                         Text(it, color = MaterialTheme.colorScheme.error)
                     }
@@ -153,7 +167,11 @@ internal fun RenameFacesPage(connection: DiceConnection, onBack: () -> Unit) {
             },
             confirmButton = {
                 Button(onClick = {
-                    if (connection.saveFaceName(number, draft)) editingFace = null
+                    if (connection.saveFaceName(number, draft) &&
+                        (number == OFF_FACE || connection.saveFaceColor(number, draftColor))
+                    ) {
+                        editingFace = null
+                    }
                 }) {
                     Text(stringResource(R.string.save))
                 }

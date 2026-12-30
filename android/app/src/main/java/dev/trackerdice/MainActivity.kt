@@ -16,6 +16,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
@@ -129,8 +130,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         connection.resume()
-        // Also brings the service back if Android has stopped it.
-        if (connection.keepConnected) DiceService.start(this)
+        connection.watchForDie()
     }
 
     override fun onStop() {
@@ -139,24 +139,51 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** Runs the service while there is a die to stay connected to. */
+/** Asks for what a die to stay connected to needs: notifications, and watching for it. */
 @Composable
 private fun BackgroundReceiving(connection: DiceConnection) {
     val context = LocalContext.current
+    val allowBackground = rememberBackgroundRequest(connection)
+    var asked by rememberSaveable { mutableStateOf(false) }
+    // One question at a time: Android's about the die follows the one about notifications.
+    val askToWatch = {
+        if (!connection.backgroundAllowed) allowBackground()
+    }
     val notificationRequest = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { granted ->
+    ) {
         // Shows the notification that was held back.
-        if (granted) DiceService.start(context)
+        (context.applicationContext as TrackerDiceApplication).updateNotification()
+        askToWatch()
     }
     LaunchedEffect(connection.keepConnected) {
-        if (!connection.keepConnected) return@LaunchedEffect
-        DiceService.start(context)
+        if (!connection.keepConnected) {
+            // Ask again for the next die.
+            asked = false
+            return@LaunchedEffect
+        }
+        if (asked) return@LaunchedEffect
+        asked = true
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             notificationRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            askToWatch()
         }
+    }
+}
+
+/** Returns what asks the user to let Android watch for the die. */
+@Composable
+private fun rememberBackgroundRequest(connection: DiceConnection): () -> Unit {
+    val confirmation = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) {
+        connection.watchForDie()
+    }
+    return {
+        connection.allowBackground { confirmation.launch(IntentSenderRequest.Builder(it).build()) }
     }
 }
 
@@ -272,6 +299,7 @@ internal fun FaceEventsPage(
                     Text(
                         if (name == null) stringResource(R.string.face_number, face)
                         else stringResource(R.string.face_with_name, face, name),
+                        color = actionTextColor(connection.faceColors, ReportAction(face, name)),
                     )
                 }
             }
@@ -334,6 +362,7 @@ internal fun FaceEventsPage(
                                         DateFormat.SHORT,
                                     ).format(Date(event.timestampMillis)),
                                 ),
+                                color = actionTextColor(connection.faceColors, event.action),
                             )
                         }
                     }
@@ -479,6 +508,7 @@ private fun ConnectionSettingsPage(connection: DiceConnection, onBack: () -> Uni
     }
 
     var confirmForget by rememberSaveable { mutableStateOf(false) }
+    val allowBackground = rememberBackgroundRequest(connection)
     val power = context.getSystemService(PowerManager::class.java)
     var unrestricted by remember { mutableStateOf(power.isIgnoringBatteryOptimizations(context.packageName)) }
     val batteryRequest = rememberLauncherForActivityResult(
@@ -534,6 +564,12 @@ private fun ConnectionSettingsPage(connection: DiceConnection, onBack: () -> Uni
         if (connection.canForget) {
             OutlinedButton(onClick = { confirmForget = true }) {
                 Text(stringResource(R.string.forget_die))
+            }
+        }
+        if (connection.keepConnected && !connection.backgroundAllowed) {
+            Text(stringResource(R.string.watch_die_note))
+            OutlinedButton(onClick = allowBackground) {
+                Text(stringResource(R.string.watch_die))
             }
         }
         if (connection.keepConnected && !unrestricted) {

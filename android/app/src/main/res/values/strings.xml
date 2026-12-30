@@ -14,7 +14,29 @@
     <string name="connection_settings">Connection settings</string>
     <string name="settings">Settings</string>
     <string name="rename_faces">Rename die faces</string>
-    <string name="rename_faces_hint">Drag the die to turn it, then tap the front face to rename it.</string>
+    <string name="rename_faces_hint">Drag the die to turn it, then tap the front face to change its name and color.</string>
+    <string name="face_color">Color</string>
+    <string-array name="color_names">
+        <item>Dark blue</item>
+        <item>Dark purple</item>
+        <item>Dark teal</item>
+        <item>Brown</item>
+        <item>Plum</item>
+        <item>Dark green</item>
+        <item>Red</item>
+        <item>Orange</item>
+        <item>Yellow</item>
+        <item>Light green</item>
+        <item>Cyan</item>
+        <item>Blue</item>
+        <item>Indigo</item>
+        <item>Purple</item>
+        <item>Magenta</item>
+        <item>Pink</item>
+        <item>Blue grey</item>
+        <item>Grey</item>
+    </string-array>
+    <string name="face_color_save_failed">Could not save the color. Please try again.</string>
     <string name="face_number">Face %1$d</string>
     <string name="die_face_unknown">Die face unknown</string>
     <string name="turn_pending">Recording %1$s…</string>
@@ -112,6 +134,9 @@
     <string name="notification_channel">Die connection</string>
     <string name="background_note">To keep receiving face changes while the app is closed, let it run without battery restrictions.</string>
     <string name="allow_background">Allow in background</string>
+    <string name="watch_die_note">To reconnect to the die while the app is closed, let Android watch for it.</string>
+    <string name="watch_die">Watch for my die</string>
+    <string name="status_background_failed">Android is not watching for the die. It reconnects while the app is open.</string>
     <string name="status_event_load_failed">Could not load saved events: %1$s</string>
     <string name="status_event_characteristics_missing">The die event or acknowledgement characteristic is missing.</string>
     <string name="status_notification_setup_failed">Could not subscribe to die events.</string>

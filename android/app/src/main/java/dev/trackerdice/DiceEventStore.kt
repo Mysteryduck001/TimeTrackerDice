@@ -7,7 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import android.database.sqlite.SQLiteException
 
 class DiceEventStore(context: Context, databaseName: String = "dice-events.db") :
-    SQLiteOpenHelper(context, databaseName, null, 6) {
+    SQLiteOpenHelper(context, databaseName, null, 7) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE events (" +
@@ -22,6 +22,7 @@ class DiceEventStore(context: Context, databaseName: String = "dice-events.db") 
         createFaceNamesTable(db)
         createManualEntriesTable(db)
         createReplacedRangesTable(db)
+        createFaceColorsTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -45,6 +46,11 @@ class DiceEventStore(context: Context, databaseName: String = "dice-events.db") 
             }
         }
         if (oldVersion < 6) createReplacedRangesTable(db)
+        if (oldVersion < 7) createFaceColorsTable(db)
+    }
+
+    private fun createFaceColorsTable(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE face_colors (face INTEGER PRIMARY KEY, color INTEGER NOT NULL)")
     }
 
     private fun createReplacedRangesTable(db: SQLiteDatabase) {
@@ -104,6 +110,23 @@ class DiceEventStore(context: Context, databaseName: String = "dice-events.db") 
             return if (cursor.moveToFirst()) cursor.getString(0) else null
         }
     }
+
+    // Unlike names, a color is not kept per period: it also applies to earlier history.
+    fun setFaceColor(face: Int, color: Int) {
+        require(face in 1..12)
+        val values = ContentValues().apply {
+            put("face", face)
+            put("color", color)
+        }
+        writableDatabase.replaceOrThrow("face_colors", null, values)
+    }
+
+    fun faceColors(): Map<Int, Int> =
+        readableDatabase.query("face_colors", arrayOf("face", "color"), null, null, null, null, null).use { cursor ->
+            buildMap {
+                while (cursor.moveToNext()) put(cursor.getInt(0), cursor.getInt(1))
+            }
+        }
 
     fun save(event: DiceEvent) {
         val replaced = readableDatabase.query(

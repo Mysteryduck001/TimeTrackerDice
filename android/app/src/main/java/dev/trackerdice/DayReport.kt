@@ -5,6 +5,10 @@ internal const val NO_FACE = 0
 
 internal data class ReportAction(val face: Int?, val name: String?)
 
+/** A custom action is stored as an event with a name but no face. */
+internal val DiceEvent.action: ReportAction
+    get() = if (face == NO_FACE && faceName != null) ReportAction(null, faceName) else ReportAction(face, faceName)
+
 internal data class ManualReportEntry(
     val id: Long,
     val startMillis: Long,
@@ -82,11 +86,7 @@ internal fun buildReportTimeline(
             currentEvent = sortedEvents[eventIndex++]
         }
         val manual = applicableEntries.firstOrNull { it.startMillis <= start && it.endMillis > start }
-        val action = manual?.action ?: currentEvent?.let {
-            if (it.face == NO_FACE && it.faceName != null) ReportAction(null, it.faceName)
-            else ReportAction(it.face, it.faceName)
-        }
-            ?: ReportAction(NO_FACE, null)
+        val action = manual?.action ?: currentEvent?.action ?: ReportAction(NO_FACE, null)
         val previous = segments.lastOrNull()
         if (previous != null && previous.endMillis == start &&
             previous.action == action && previous.manualEntryId == manual?.id

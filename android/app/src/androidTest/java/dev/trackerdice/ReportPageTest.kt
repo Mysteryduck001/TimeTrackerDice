@@ -207,7 +207,7 @@ class ReportPageTest {
         val databaseName = "report-zoom-ui-test.db"
         context.deleteDatabase(databaseName)
         val store = DiceEventStore(context, databaseName)
-        val start = LocalDate.now().minusDays(1).atTime(8, 0)
+        val start = LocalDate.now().minusDays(1).atTime(12, 0)
             .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         val hour = 3_600_000L
         store.save(DiceEvent(1, 1, start))
@@ -243,6 +243,42 @@ class ReportPageTest {
             assertNull(findNode(instrumentation.uiAutomation.rootInActiveWindow) {
                 it.text?.toString() == "Edit action"
             })
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+            instrumentation.waitForIdleSync()
+            store.close()
+            context.deleteDatabase(databaseName)
+        }
+    }
+
+    @Test
+    fun calendarOpensOnTheWorkingDay() {
+        val context = instrumentation.targetContext
+        val databaseName = "report-workday-ui-test.db"
+        context.deleteDatabase(databaseName)
+        val store = DiceEventStore(context, databaseName)
+        val connection = DiceConnection(context, store)
+        val activity = instrumentation.startActivitySync(
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as MainActivity
+        try {
+            instrumentation.runOnMainSync {
+                activity.setContent { MaterialTheme { ReportPage(connection, onBack = {}) } }
+            }
+            val formatter = android.text.format.DateFormat.getTimeFormat(context)
+            fun isShown(hour: Int): Boolean {
+                val millis = LocalDate.now().atTime(hour, 0)
+                    .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                return findNode(instrumentation.uiAutomation.rootInActiveWindow) {
+                    it.text?.toString() == formatter.format(java.util.Date(millis)) && it.isVisibleToUser
+                } != null
+            }
+            waitFor("No actions recorded for this day.")
+            instrumentation.waitForIdleSync()
+            assertTrue(isShown(8))
+            assertTrue(isShown(17))
+            assertTrue(!isShown(7))
+            assertTrue(!isShown(18))
         } finally {
             instrumentation.runOnMainSync { activity.finish() }
             instrumentation.waitForIdleSync()

@@ -63,7 +63,7 @@ Charging: the XIAO charges at 50 mA by default (about 8 hours for 350 mAh) or 10
 - **Keep P0.14 low.** Seeed warns that driving it high while charging can damage the battery-sense pin (P0.31).
 
 ### Android app
-- Pair with the die (CompanionDeviceManager) and stay connected in the background (foreground service).
+- Pair with the die (CompanionDeviceManager) and stay connected in the background (companion device presence).
 - Map faces to projects, keep a local log, show a weekly report and export CSV.
 - Sync to Toggl with your API token, and queue and retry when offline.
 - Toggl's free plan allows [30 requests per hour](https://support.toggl.com/en-us/article/api-webhook-limits-85auc8/). That is enough if the app caches the project list and the die debounces.

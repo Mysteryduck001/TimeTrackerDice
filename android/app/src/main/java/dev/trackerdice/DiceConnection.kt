@@ -15,6 +15,7 @@ import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.content.IntentSender
 import android.content.pm.PackageManager
 import android.database.sqlite.SQLiteException
 import android.os.Build
@@ -56,7 +57,7 @@ class DiceConnection(
     private val handler = Handler(Looper.getMainLooper())
     private val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
     private val preferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
-    private val serviceUuid = UUID.fromString("6a7b0001-c77a-4b99-8453-dd32b5045f35")
+    private val serviceUuid = DIE_SERVICE_UUID
     private val eventUuid = UUID.fromString("6a7b0002-c77a-4b99-8453-dd32b5045f35")
     private val ackUuid = UUID.fromString("6a7b0003-c77a-4b99-8453-dd32b5045f35")
     private val batteryServiceUuid = UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb")
@@ -79,8 +80,10 @@ class DiceConnection(
     private var reconnectRetry: Runnable? = null
     private var connectTimeout: Runnable? = null
 
-    /** Set by the background service, to keep its notification up to date. */
+    /** Set by the application, to keep the notification up to date. */
     var onChange: (() -> Unit)? = null
+    val isReceiving: Boolean
+        get() = notificationsReady
     private var statusText by mutableStateOf(context.getString(R.string.status_disconnected))
     var status: String
         get() = statusText
@@ -93,6 +96,10 @@ class DiceConnection(
         knownDeviceAddress() != null && preferences.getBoolean(PREFERENCE_AUTO_CONNECT, false),
     )
         private set
+    private val presence = DiePresence(context)
+    /** Whether Android wakes the app when the known die is near. */
+    var backgroundAllowed by mutableStateOf(knownDeviceAddress()?.let(presence::isAllowed) == true)
+        private set
     val devices = mutableStateListOf<FoundDie>()
     val recentEvents = mutableStateListOf<DiceEvent>()
     var lastKnownFace by mutableStateOf<Int?>(null)
@@ -104,6 +111,8 @@ class DiceConnection(
     private var pendingTurnMillis = 0L
     private val recordTurn = Runnable { recordPendingTurn() }
     val faceNames = mutableStateMapOf<Int, String>()
+    /** Only the faces whose color was chosen. */
+    val faceColors = mutableStateMapOf<Int, Int>()
     var reportRevision by mutableIntStateOf(0)
         private set
     var faceNameError by mutableStateOf<String?>(null)
@@ -128,6 +137,7 @@ class DiceConnection(
             for (face in 1..12) {
                 eventStore.faceName(face)?.let { faceNames[face] = it }
             }
+            faceColors.putAll(eventStore.faceColors())
         } catch (error: SQLiteException) {
             status = context.getString(R.string.status_event_load_failed, error.message ?: "")
             faceNameError = context.getString(R.string.face_names_load_failed)
@@ -146,6 +156,17 @@ class DiceConnection(
             false
         }
     }
+
+    fun saveFaceColor(face: Int, color: Int): Boolean =
+        try {
+            eventStore.setFaceColor(face, color)
+            faceColors[face] = color
+            faceNameError = null
+            true
+        } catch (error: SQLiteException) {
+            faceNameError = context.getString(R.string.face_color_save_failed)
+            false
+        }
 
     internal fun reportData(startMillis: Long, endMillis: Long): Pair<List<DiceEvent>, List<ManualReportEntry>> =
         eventStore.reportEvents(startMillis, endMillis) to eventStore.manualEntries(startMillis, endMillis)
@@ -243,13 +264,27 @@ class DiceConnection(
         if (gatt == null && scanCallback == null) reconnect(knownAddress)
     }
 
+    /** Only has an effect once the user has allowed it, see [allowBackground]. */
+    fun watchForDie() {
+        val address = knownDeviceAddress() ?: return
+        if (keepConnected && hasPermissions()) backgroundAllowed = presence.watch(address)
+    }
+
+    /** Has [confirm] show Android's question whether the app may watch for the die. */
+    fun allowBackground(confirm: (IntentSender) -> Unit) {
+        val address = knownDeviceAddress() ?: return
+        presence.associate(address, handler, confirm) {
+            status = context.getString(R.string.status_background_failed)
+        }
+    }
+
     /** Waits for the known die without scanning; Android connects when it appears, screen off too. */
     @SuppressLint("MissingPermission")
     private fun reconnect(address: String) {
         cancelReconnectRetry()
         val bluetooth = adapter
         if (bluetooth == null || !bluetooth.isEnabled) {
-            // The service resumes when Bluetooth is turned on.
+            // The application resumes when Bluetooth is turned on.
             status = context.getString(R.string.status_waiting_for_die)
             return
         }
@@ -265,6 +300,7 @@ class DiceConnection(
     fun bluetoothChanged(on: Boolean) {
         if (on) {
             resume()
+            watchForDie()
         } else if (keepConnected) {
             // Android does not always report the lost link.
             closeConnection()
@@ -507,6 +543,7 @@ class DiceConnection(
                         }
                         canForget = true
                         keepConnected = true
+                        watchForDie()
                         status = context.getString(R.string.status_receiving_events)
                         terminalSubscribePending = true
                         sendNextWrite(connection)
@@ -697,6 +734,7 @@ class DiceConnection(
         preferences.edit {
             putBoolean(PREFERENCE_AUTO_CONNECT, false)
         }
+        knownDeviceAddress()?.let(presence::stopWatching)
         cancelReconnectRetry()
     }
 
@@ -717,6 +755,8 @@ class DiceConnection(
     private fun forgetOnPhone() {
         val address = knownDeviceAddress()
         disconnect()
+        address?.let(presence::forget)
+        backgroundAllowed = false
         preferences.edit { remove(PREFERENCE_KNOWN_ADDRESS) }
         canForget = false
         status = context.getString(
@@ -738,7 +778,7 @@ class DiceConnection(
         }
     }
 
-    /** The app left the screen. A die that connected before stays connected, kept by the service. */
+    /** The app left the screen. A die that connected before stays connected. */
     fun stop() {
         // Leaving the app must not lose a turn that is still waiting.
         recordPendingTurn()

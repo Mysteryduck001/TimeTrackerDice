@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -46,7 +47,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
@@ -86,7 +86,7 @@ internal fun ReportPage(connection: DiceConnection, onBack: () -> Unit) {
     var editingSegment by remember { mutableStateOf<ReportSegment?>(null) }
     var actionError by remember { mutableStateOf<String?>(null) }
     var retry by remember { mutableLongStateOf(0L) }
-    val hourHeight = rememberSaveable { mutableFloatStateOf(DEFAULT_HOUR_HEIGHT) }
+    val hourHeight = rememberSaveable { mutableFloatStateOf(NOT_ZOOMED) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var segments by remember(day) { mutableStateOf<List<ReportSegment>?>(null) }
     var loadError by remember(day) { mutableStateOf(false) }
@@ -175,13 +175,24 @@ internal fun ReportPage(connection: DiceConnection, onBack: () -> Unit) {
                     style = MaterialTheme.typography.titleMedium,
                 )
                 if (showList) {
-                    ReportList(currentSegments, zone, onDelete = { segment ->
+                    ReportList(currentSegments, connection.faceColors, zone, onDelete = { segment ->
                         deletingId = segment.manualEntryId
                         deletingRecordedSequence = segment.eventSequence
                     })
                 } else {
+                    if (currentSegments.isEmpty()) {
+                        Text(stringResource(R.string.report_no_actions), modifier = Modifier.padding(bottom = 8.dp))
+                    }
                     key(day) {
-                        ReportCalendar(currentSegments, dayStart, dayEnd, now, zone, hourHeight, onEdit = { editingSegment = it })
+                        ReportCalendar(
+                            currentSegments,
+                            connection.faceColors,
+                            dayStart,
+                            dayEnd,
+                            zone,
+                            hourHeight,
+                            onEdit = { editingSegment = it },
+                        )
                     }
                 }
             }
@@ -265,7 +276,12 @@ private fun formatReportTime(context: Context, millis: Long, zone: ZoneId): Stri
 }
 
 @Composable
-private fun ReportList(segments: List<ReportSegment>, zone: ZoneId, onDelete: (ReportSegment) -> Unit) {
+private fun ReportList(
+    segments: List<ReportSegment>,
+    faceColors: Map<Int, Int>,
+    zone: ZoneId,
+    onDelete: (ReportSegment) -> Unit,
+) {
     val context = LocalContext.current
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
@@ -284,7 +300,7 @@ private fun ReportList(segments: List<ReportSegment>, zone: ZoneId, onDelete: (R
                     modifier = Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = description },
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(name, modifier = Modifier.weight(1f))
+                    Text(name, modifier = Modifier.weight(1f), color = actionTextColor(faceColors, action))
                     Text(hours)
                 }
             }
@@ -296,7 +312,11 @@ private fun ReportList(segments: List<ReportSegment>, zone: ZoneId, onDelete: (R
             segments.forEach { segment ->
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(reportActionName(context, segment.action), style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            reportActionName(context, segment.action),
+                            color = actionTextColor(faceColors, segment.action),
+                            style = MaterialTheme.typography.titleSmall,
+                        )
                         Text(
                             stringResource(
                                 R.string.report_time_range,
@@ -329,13 +349,15 @@ private fun ReportList(segments: List<ReportSegment>, zone: ZoneId, onDelete: (R
     }
 }
 
-private const val DEFAULT_HOUR_HEIGHT = 120f
+private const val NOT_ZOOMED = 0f
+private const val WORKDAY_START_HOUR = 8
+private const val WORKDAY_END_HOUR = 17
 private const val MIN_HOUR_HEIGHT = 24f
 private const val MAX_HOUR_HEIGHT = 960f
 
 // The finest step that still leaves room between the time labels.
 internal fun reportGridStepMinutes(hourHeight: Float): Int =
-    intArrayOf(5, 10, 15, 30, 60, 120).firstOrNull { it * hourHeight / 60 >= 64 } ?: 180
+    intArrayOf(5, 10, 15, 30, 60).firstOrNull { it * hourHeight / 60 >= 40 } ?: 120
 
 private data class PinchScroll(val hourHeight: Float, val position: Float)
 
@@ -363,22 +385,27 @@ private suspend fun PointerInputScope.detectPinch(onPinch: (previousY: Float, y:
 @Composable
 private fun ReportCalendar(
     segments: List<ReportSegment>,
+    faceColors: Map<Int, Int>,
     dayStart: Long,
     dayEnd: Long,
-    now: Long,
     zone: ZoneId,
     hourHeightState: MutableFloatState,
     onEdit: (ReportSegment) -> Unit,
-) {
+) = BoxWithConstraints(Modifier.fillMaxSize()) {
     val context = LocalContext.current
-    val zoomedHourHeight = hourHeightState.floatValue
+    // Leaves room for the last time label. Remembered so the grid stays put while this day is shown.
+    val workdayHourHeight = remember {
+        ((maxHeight - 16.dp) / (WORKDAY_END_HOUR - WORKDAY_START_HOUR)).value
+            .coerceIn(MIN_HOUR_HEIGHT, MAX_HOUR_HEIGHT)
+    }
+    fun currentHourHeight() = hourHeightState.floatValue.takeUnless { it == NOT_ZOOMED } ?: workdayHourHeight
+    val zoomedHourHeight = currentHourHeight()
     val hourHeight = zoomedHourHeight.dp
     val hourMillis = 3_600_000L
     val hours = (dayEnd - dayStart).toDouble() / hourMillis
-    val initialTime = segments.firstOrNull()?.startMillis ?: if (now in dayStart until dayEnd) now else dayStart + 8 * hourMillis
-    val initialHours = (initialTime - dayStart).toDouble() / hourMillis
+    val workdayStart = Instant.ofEpochMilli(dayStart).atZone(zone).withHour(WORKDAY_START_HOUR).toInstant().toEpochMilli()
     val initialPixels = with(LocalDensity.current) {
-        (hourHeight * initialHours.toFloat() - DEFAULT_HOUR_HEIGHT.dp).coerceAtLeast(0.dp).roundToPx()
+        (hourHeight * ((workdayStart - dayStart).toDouble() / hourMillis).toFloat()).roundToPx()
     }
     val scroll = rememberScrollState(initial = initialPixels)
     var pinchScroll by remember { mutableStateOf<PinchScroll?>(null) }
@@ -386,19 +413,12 @@ private fun ReportCalendar(
     val gridLines = remember(context, dayStart, dayEnd, zone, stepMillis) {
         ((dayStart until dayEnd step stepMillis) + dayEnd).map { it to formatReportTime(context, it, zone) }
     }
-    val colors = listOf(
-        Color(0xFF245B80), Color(0xFF5C4E8C), Color(0xFF006B5F),
-        Color(0xFF85532F), Color(0xFF8A3C59), Color(0xFF376334),
-    )
-    if (segments.isEmpty()) {
-        Text(stringResource(R.string.report_no_actions), modifier = Modifier.padding(bottom = 8.dp))
-    }
     Column(
         modifier = Modifier
             .fillMaxSize()
             .pointerInput(Unit) {
                 detectPinch { previousY, y, zoom ->
-                    val oldHeight = hourHeightState.floatValue
+                    val oldHeight = currentHourHeight()
                     val newHeight = (oldHeight * zoom).coerceIn(MIN_HOUR_HEIGHT, MAX_HOUR_HEIGHT)
                     val position = pinchScroll?.position ?: scroll.value.toFloat()
                     // Keep the time between the fingers underneath them.
@@ -437,7 +457,8 @@ private fun ReportCalendar(
                     formatReportTime(context, segment.endMillis, zone),
                     formatReportDuration(context, segment.endMillis - segment.startMillis),
                 )
-                val colorIndex = ((segment.action.face ?: segment.action.name.hashCode()) and Int.MAX_VALUE) % colors.size
+                val color = actionColor(faceColors, segment.action)
+                val textColor = contentColorOn(color)
                 Box(
                     modifier = Modifier
                         .padding(start = 82.dp, end = 4.dp)
@@ -445,7 +466,7 @@ private fun ReportCalendar(
                         .fillMaxWidth()
                         .height(maxOf(height, 2.dp))
                         .clip(RoundedCornerShape(4.dp))
-                        .background(colors[colorIndex])
+                        .background(color)
                         .clickable { onEdit(segment) }
                         .semantics { contentDescription = "${reportActionName(context, segment.action)}: $description" },
                 ) {
@@ -453,7 +474,7 @@ private fun ReportCalendar(
                         Column(modifier = Modifier.padding(horizontal = 6.dp)) {
                             Text(
                                 reportActionName(context, segment.action),
-                                color = Color.White,
+                                color = textColor,
                                 style = MaterialTheme.typography.labelMedium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -461,7 +482,7 @@ private fun ReportCalendar(
                             if (height >= 40.dp) {
                                 Text(
                                     description,
-                                    color = Color.White,
+                                    color = textColor,
                                     style = MaterialTheme.typography.labelSmall,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
