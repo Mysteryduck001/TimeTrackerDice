@@ -5,6 +5,8 @@ project(tracker_dice)
 
 target_sources(app PRIVATE
   src/main.c
+  src/motion.c
+  src/power_policy.c
   src/battery.c
   src/ble_term.c
   src/bootloader.c

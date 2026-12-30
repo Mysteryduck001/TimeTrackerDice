@@ -1,9 +1,12 @@
 #include "battery.h"
 
+#include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/sensor.h>
 #include <zephyr/drivers/sensor/battery.h>
 
 static const struct device *const divider = DEVICE_DT_GET(DT_NODELABEL(vbatt));
+static const struct gpio_dt_spec charge_status =
+	GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), charge_status_gpios);
 
 int battery_read_mv(void)
 {
@@ -20,6 +23,23 @@ int battery_read_mv(void)
 	}
 
 	return err ? err : (int)sensor_value_to_milli(&volts);
+}
+
+int battery_charging(void)
+{
+	int status;
+	int err;
+
+	if (!gpio_is_ready_dt(&charge_status)) {
+		return -ENODEV;
+	}
+	err = gpio_pin_configure_dt(&charge_status, GPIO_INPUT);
+	if (err) {
+		return err;
+	}
+	status = gpio_pin_get_dt(&charge_status);
+	err = gpio_pin_configure_dt(&charge_status, GPIO_DISCONNECTED);
+	return status < 0 ? status : (err ? err : status);
 }
 
 int battery_percent(int mv)

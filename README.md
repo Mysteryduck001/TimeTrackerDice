@@ -24,7 +24,7 @@ To see the messages, open the board's COM port at 115200 baud in a serial termin
 
 The LEDs stay off, except:
 - **Green flash:** a face change was registered.
-- **Red heartbeat** (two short beats every 2 seconds): a face change has been waiting for more than 5 seconds and the app has not picked it up. It stops once all changes are acknowledged.
+- **Red heartbeat** (two short beats every 2 seconds): a face change has been waiting for more than 5 seconds and the app has not picked it up. It stops when all changes are acknowledged or after an hour without movement or connection. With USB plugged in, the one-hour timeout is disabled.
 
 Once this firmware is on the board, you can also press `u` in the serial terminal instead of double-tapping reset. Close the terminal and run the flash script.
 
@@ -34,7 +34,7 @@ These work over USB and over Bluetooth. Over Bluetooth, send one command per mes
 | Key | Action |
 |---|---|
 | `c` | Calibrate: put faces 1 to 12 up in turn and send `n` (or press Enter) for each. `q` cancels |
-| `p` | Print the acceleration and the current face |
+| `p` | Print acceleration, face, motion and sampling status, battery level, and charging status |
 | `f` | Forget the paired phone, so that a phone can pair again |
 | `u` | Restart into the bootloader, ready for flashing (only with USB plugged in) |
 
@@ -49,7 +49,7 @@ The die bonds with **one phone**. After that, only that phone can connect, read 
 - **If the phone no longer knows the die** (you removed it in the Android settings), send `f` over USB, then pair again.
 - **If the die no longer knows the phone** (you sent `f` over USB), tap **Forget die** in the app, then pair again.
 
-Others nearby can still see that the die is there, including its name.
+Others nearby can see the die, including its name, while it is advertising.
 
 ## Bluetooth terminal
 1. On an Android phone, install **Serial Bluetooth Terminal** (by Kai Morich).
@@ -66,7 +66,7 @@ The die also has a Bluetooth service for the Android app, described in [dice_ser
 3. Turn the die. After 2 seconds it flashes green and sends a value such as `07-00-00-00-05-02-00-00-00`: sequence number 7, face 5, 2 seconds old.
 4. To acknowledge, write the first 4 bytes (`07000000`) as a byte array to the characteristic starting with `6a7b0003`.
 
-Unacknowledged events are sent again each time you enable notifications. The die keeps the last 64 until it restarts.
+Unacknowledged events are retried while subscribed and sent again when you enable notifications. The die keeps the last 64 until it restarts.
 
 If the service is missing after flashing, turn the phone's Bluetooth off and on.
 
@@ -96,7 +96,9 @@ Tap a calendar block to edit its face, start, or end, including portions on othe
 
 Use **+** to add a past interval for a face or a custom action; it overrides recorded activity for that interval without deleting the original events. If manual entries overlap, the most recently added takes precedence. Delete manual or recorded actions from the list view. Deleting a recorded action extends the preceding recorded action and removes a redundant return to that face; it can affect other dates. Removed die events remain stored internally to prevent a resent event from reappearing.
 
-After the first successful connection, the app remembers the die and stays connected to it, also when the app is closed or the phone is locked. For this, Android asks once whether the app may access the die; allow it, or tap **Watch for my die** in the connection settings later. Android then wakes the app whenever the die is near, also after the phone restarts, and the die sends what it stored. After turning Bluetooth off and on, this can take up to about 15 minutes, or open the app. Without this permission, reconnecting is only reliable while the app is open. **Disconnect** or **Forget die** ends this until you connect again from settings.
+After the first successful connection, the app remembers the die and stays connected to it, also when the app is closed or the phone is locked. For this, Android asks once whether the app may access the die; allow it, or tap **Watch for my die** in the connection settings later. Android can then wake the app when the die is advertising nearby, also after the phone restarts, and the die sends what it stored. After turning Bluetooth off and on, this can take up to about 15 minutes, or open the app. Without this permission, reconnecting is only reliable while the app is open. **Disconnect** or **Forget die** ends this until you connect again from settings.
+
+On battery, after face 12 is acknowledged, the die disconnects and stops advertising until moved. It also stops advertising after an hour without movement or a connection; moving it restarts advertising and the hour. Waiting changes remain in memory. USB power keeps advertising available and prevents the face 12 disconnect and the one-hour timeout. Face 12 also stays connected during calibration, before calibration, or before pairing.
 
 A silent notification shows the current face, only while the die is connected and not on face 12.
 
@@ -105,14 +107,17 @@ Some phones stop background apps to save battery; tap **Allow in background** in
 For Android database tests, build `assembleDebugAndroidTest`, then install the app and test APKs with `adb install -r` and run `adb shell am instrument -w dev.trackerdice.test/androidx.test.runner.AndroidJUnitRunner`. Do not run `connectedDebugAndroidTest` on a phone containing app data: the Gradle task can uninstall the app and erase its local data.
 
 ## Battery
-The XIAO charges the battery whenever USB is plugged in (about 8 hours from empty).
+The XIAO's onboard charger works with USB power (about 8 hours from empty).
+The `p` command shows whether the charger reports charging; "no (or full)" cannot distinguish
+a full battery from another reason charging stopped. Battery voltage and this status do not
+measure charging current.
 
 - Unplug USB while soldering.
 - Solder to **BAT+** and **BAT-** on the underside of the XIAO. Check the polarity with a multimeter; do not rely on wire colours. Reversed polarity can damage the board.
 - Never let the two battery wires touch: cut, strip, solder and insulate **one wire at a time**.
 - Use a battery with a protection circuit, and do not squeeze or puncture it.
 
-The firmware does not save power yet (phase 6). The charge level it reports is a rough estimate from the voltage, and reads high while charging.
+Low-power firmware work is in progress (phase 6); sleep current has not yet been measured. The charge level it reports is a rough estimate from the voltage, and reads high while charging.
 
 ## Test shell
 Print the four files in [hardware/stl](hardware/stl) (PLA or PETG, no supports): `lower`, `upper`, `tray` and `stand`. The model is [hardware/test_shell.scad](hardware/test_shell.scad) (OpenSCAD).

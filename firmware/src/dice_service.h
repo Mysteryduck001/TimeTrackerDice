@@ -13,6 +13,7 @@
 #define DICE_SERVICE_H_
 
 #include <zephyr/bluetooth/uuid.h>
+#include <zephyr/kernel.h>
 
 #include "events.h"
 
@@ -24,9 +25,15 @@
 	BT_UUID_128_ENCODE(0x6a7b0003, 0xc77a, 0x4b99, 0x8453, 0xdd32b5045f35)
 
 /*
- * Apply received acknowledgements and send events the app has not had yet.
- * Call regularly, from the thread that adds the events.
+ * Wake the main thread when a subscription or acknowledgement arrives.
  */
-void dice_service_poll(struct event_queue *queue, int64_t now_ms);
+void dice_service_set_wake(struct k_sem *wake);
+
+/*
+ * Apply acknowledgements and send pending events from the thread that adds
+ * them. Returns an error when a notification could not be sent and sets the
+ * next retry deadline (or INT64_MAX when none is scheduled).
+ */
+int dice_service_poll(struct event_queue *queue, int64_t now_ms, int64_t *retry_ms);
 
 #endif

@@ -18,6 +18,10 @@
 		output-ohms = <510000>;
 		full-ohms = <1510000>;
 	};
+
+	zephyr,user {
+		charge-status-gpios = <&gpio0 17 GPIO_ACTIVE_LOW>;
+	};
 };
 
 &adc {
