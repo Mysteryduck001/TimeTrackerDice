@@ -54,7 +54,7 @@ Charging: the XIAO charges at 50 mA by default (about 8 hours for 350 mAh) or 10
 - BLE: a custom service sends `{sequence, face, age in seconds}` and the standard Battery Service reports charge. The format is in [dice_service.h](firmware/src/dice_service.h).
 - The die queues events until the app acknowledges them. If the phone is out of range, entries can still be backdated correctly.
 - A short green flash confirms a registered face change.
-- A red heartbeat shows that a change is still waiting for the app. Otherwise the red LED is off.
+- A red heartbeat shows that a change is still waiting for the app. Otherwise the red LED is off. Once [low power](#phase-6-low-power) is built, it also stops after an hour without movement or connection.
 - The die bonds with one phone ("Just Works" pairing) and then only accepts that phone. The terminal command `f` forgets it.
 
 ### Power
@@ -62,8 +62,24 @@ Charging: the XIAO charges at 50 mA by default (about 8 hours for 350 mAh) or 10
 - Use System ON sleep (timers keep running for event ages), put the QSPI flash in deep power-down, and keep LEDs and USB logging off in release builds.
 - **Keep P0.14 low.** Seeed warns that driving it high while charging can damage the battery-sense pin (P0.31).
 
+The die advertises and the phone finds it. How the die should behave on battery:
+
+| Situation | Die behaviour |
+|---|---|
+| Not moving | Sleep until the IMU reports motion |
+| Connected, faces 1 to 11 | Stay connected, but use the radio only about once a second (peripheral latency) |
+| Face 12, change acknowledged | Wait a few seconds, disconnect, and keep the radio off until moved |
+| No phone, on faces 1 to 11 or with changes waiting | Advertise fast for about 30 seconds, then about once a second |
+| 1 hour without movement or connection | Stop advertising and the red heartbeat, and sleep until moved |
+
+Every move starts a new hour, with advertising and, if changes are still waiting, the red heartbeat. The hour also restarts when a connection ends. Waiting changes are kept during sleep and sent once the phone connects. So a phone that returns after more than an hour only reconnects after the die is moved.
+
+The die does not disconnect after every turn: the app shows its notification only while connected.
+
+It does not disconnect on face 12 while USB is plugged in, during calibration (which ends on face 12), or while it is not calibrated or has no paired phone. Otherwise the terminal, calibration or pairing would be cut off. With USB plugged in it also skips the 1-hour sleep.
+
 ### Android app
-- Pair with the die (CompanionDeviceManager) and stay connected in the background (companion device presence).
+- Pair with the die and stay connected in the background: the app's own Bluetooth scan wakes it when the die is near, and companion device support keeps it running while connected.
 - Map faces to projects, keep a local log, show a weekly report and export CSV.
 - Sync to Toggl with your API token, and queue and retry when offline.
 - Toggl's free plan allows [30 requests per hour](https://support.toggl.com/en-us/article/api-webhook-limits-85auc8/). That is enough if the app caches the project list and the die debounces.
@@ -99,6 +115,38 @@ After being offline, it stops the running entry at the first missed change, adds
 | 7 | Final shell and assembly | Battery soldered, die closed, charges over USB-C |
 
 Phases 1 to 3 run from USB power, so the battery can wait.
+
+## Phase 6: low power
+
+The behaviour to build is under [Power](#power). Only the firmware should need changes. Build it in the firmware dev container (`.devcontainer/devcontainer.json`) with `west build firmware`; flashing and testing on the die are done by hand (see the [README](README.md)).
+
+Starting point:
+- [main.c](firmware/src/main.c) wakes every 100 ms to read the accelerometer (26 Hz). The still time, LED blinks and battery updates all count these ticks. It also polls the USB terminal in this loop.
+- [ble_term.c](firmware/src/ble_term.c) advertises every 100 to 150 ms for as long as no phone is connected.
+- No connection parameters are requested; the test phone used a 45 ms interval without latency.
+
+Steps, each flashed and checked before the next:
+1. Ask for peripheral latency (effective interval about 1 second, with a long enough supervision timeout) and slow advertising down after 30 seconds.
+2. Replace polling with the IMU wake-up interrupt (see [Firmware](#firmware)): sleep, wake on motion, sample until still, report, sleep.
+3. Disconnect and stop advertising on face 12, and sleep after the hour, with the exceptions listed under [Power](#power). Keep the hour in one constant, so it can be shortened for testing.
+4. Turn off what battery use does not need: USB logging and the QSPI flash.
+
+Update the README's descriptions of the red heartbeat and of reconnecting to match.
+
+Keep these working, as the app relies on them:
+- The die service UUID stays in the advertising or scan response data: the app's scan looks for it.
+- Bonding, and only the paired phone may connect.
+- Changes stay queued in RAM, with correct ages, until acknowledged.
+- The green flash, and the red heartbeat while a change is waiting (for up to the hour).
+
+Check on the die and phone:
+- A turn while connected reaches the app at once.
+- On face 12 the die disconnects; turning it to another face reconnects and records the right time, also with the app swiped away.
+- Out of range and back within an hour on faces 1 to 11, the app reconnects by itself.
+- After an hour without movement or phone, the LEDs are off and the die is no longer visible; moving it brings it back and delivers the waiting changes.
+- With USB plugged in on face 12, the terminal, calibration and `u` still work.
+
+Without a current meter, the 30 µA target stays unverified; say so instead of marking the phase done.
 
 ## Risks
 - Android may stop background apps to save battery. Test this early in phase 5 on your own phone.
